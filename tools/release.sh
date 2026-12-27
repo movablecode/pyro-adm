@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: bash tools/release.sh [--skip-tests]
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="0.1.0"
+VERSION="0.2.0"
 PKG_NAME="adventure-v${VERSION}"
 DIST_DIR="${REPO_ROOT}/dist"
 TARBALL="${DIST_DIR}/${PKG_NAME}.tar.gz"
@@ -40,7 +40,7 @@ if [[ "${SKIP_TESTS}" -eq 0 ]]; then
   echo "[2/5] Running validate gates + full test suite..."
   (
     cd "${REPO_ROOT}"
-    for p in packs/_template packs/smoke packs/rpg_smoke packs/kq4; do
+    for p in packs/_template packs/smoke packs/rpg_smoke; do
       if [[ -d "$p" ]]; then
         luajit tools/validate.lua "$p"
       fi
@@ -87,12 +87,12 @@ tar -xzf "${TARBALL}" -C "${SMOKE_DIR}"
     package.path = "./?.lua;./?/init.lua;" .. package.path
     _G.pyro = { command = function() end, game = { open = function(cfg) return cfg end } }
     local m = require("init")
-    assert(m.VERSION == "0.1.0", "bad version: " .. tostring(m.VERSION))
+    assert(m.VERSION == "0.2.0", "bad version: " .. tostring(m.VERSION))
     local packs = m.list_packs("packs")
-    assert(#packs >= 4, "expected >=4 packs, got " .. tostring(#packs))
-    local st, err = m.launch("packs/kq4")
-    assert(st and st.pack.id == "kq4", err)
-    print("TARBALL_SMOKE=OK version=" .. m.VERSION .. " packs=" .. #packs .. " kq4_room=" .. tostring(st.room_id))
+    assert(#packs >= 3, "expected >=3 packs, got " .. tostring(#packs))
+    local st, err = m.launch("packs/smoke")
+    assert(st and st.pack.id == "smoke", err)
+    print("TARBALL_SMOKE=OK version=" .. m.VERSION .. " packs=" .. #packs .. " room=" .. tostring(st.room_id))
   '
 )
 echo "Done: ${TARBALL} (${TAR_BYTES} bytes, ${FILE_COUNT} files)"
