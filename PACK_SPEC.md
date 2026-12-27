@@ -65,3 +65,6 @@ luajit tools/audit.lua packs/<pack_id>
 ```
 Reports unused `line_id` keys and unreferenced files under `assets/`.
 Call `runtime.reload(st)` to reload pack `data`, `lines`, and `hooks` while preserving runtime state (`flags`, `vars`, `inventory`, `pos`, `party`, `clock`).
+
+## Proof Pack Reference: `packs/kq4/`
+`packs/kq4/` demonstrates running a second independent game (King's Quest IV SCI0 extract + Korean script) on the exact same `core/` runtime and `sierra` profile with zero engine changes.

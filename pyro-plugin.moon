@@ -1,6 +1,6 @@
 {
   name: "adventure"
-  version: "0.2.0"
+  version: "0.1.0"
   description: "pyro-adventure — Multi-style point-and-click adventure middleware (Sierra / LucasArts / Revolution)"
   author: "movablecode"
   min_pyro: "0.8.9"

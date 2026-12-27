@@ -10,7 +10,7 @@ local scene_mod = require("core.scene")
 local save_mod = require("core.save")
 
 local M = {}
-M.VERSION = "0.2.0"
+M.VERSION = "0.1.0"
 M.list_packs = runtime.list_packs
 M.runtime = runtime
 M.profile = profile_mod

@@ -1,0 +1,47 @@
+VALIDATE packs/_template: PASS (errors=0 warnings=0)
+VALIDATE packs/smoke: PASS (errors=0 warnings=0)
+VALIDATE packs/rpg_smoke: PASS (errors=0 warnings=0)
+VALIDATE packs/kq4: PASS (errors=0 warnings=0)
+AUDIT packs/smoke: lines=16/17 unused_lines=1 assets=5/5 unused_assets=0
+  UNUSED LINE:  L_ui_title
+AUDIT packs/rpg_smoke: lines=13/14 unused_lines=1 assets=5/5 unused_assets=0
+  UNUSED LINE:  L_ui_title
+AUDIT packs/kq4: lines=41/42 unused_lines=1 assets=6/6 unused_assets=0
+  UNUSED LINE:  L_ui_title
+-> tests/test_audit.lua
+AUDIT packs/smoke: lines=16/17 unused_lines=1 assets=5/5 unused_assets=0
+  UNUSED LINE:  L_ui_title
+ADV audit tests: 1 passed, 0 failed, 0 pending
+-> tests/test_combat.lua
+ADV combat tests: 8 passed, 0 failed
+-> tests/test_conditions.lua
+ADV conditions tests: 29 passed, 0 failed, 0 pending
+-> tests/test_dialogue.lua
+ADV dialogue tests: 15 passed, 0 failed
+-> tests/test_dungeon.lua
+ADV dungeon tests: 10 passed, 0 failed
+-> tests/test_inventory.lua
+ADV inventory tests: 31 passed, 0 failed
+-> tests/test_kq4_pack.lua
+VALIDATE packs/kq4: PASS (errors=0 warnings=0)
+ADV kq4 pack tests: 12 passed, 0 failed, 0 pending
+-> tests/test_profile.lua
+ADV profile tests: 40 passed, 0 failed, 0 pending
+-> tests/test_reload.lua
+ADV reload tests: 5 passed, 0 failed, 0 pending
+-> tests/test_rpg.lua
+ADV rpg tests: 5 passed, 0 failed, 0 pending
+-> tests/test_scene.lua
+ADV scene tests: 13 passed, 0 failed
+-> tests/test_smoke.lua
+ADV smoke tests: 34 passed, 0 failed
+-> tests/test_validate.lua
+VALIDATE packs/smoke: PASS (errors=0 warnings=0)
+ADV validate tests: 1 passed, 0 failed, 0 pending
+-> tools/sim.lua
+SIM START: packs/smoke
+  [sierra] boot@hall -> goto@garden -> dlg(topic_popup)@guide -> scene@intro -> save(v1)
+  [lucasarts] boot@hall -> goto@garden -> dlg(tree)@guide -> scene@intro -> save(v1)
+  [revolution] boot@hall -> goto@garden -> dlg(closeup_tree)@guide -> scene@intro -> save(v1)
+  [first_person_rpg] cell@1 -> move@2 -> combat(enc_skeleton)->ongoing
+SIM DONE

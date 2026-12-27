@@ -1,0 +1,7 @@
+pyro-adventure Release Tarball Report
+=====================================
+Version: 0.1.0
+Tarball: /home/bc/.openclaw/workspace/pyro-adventure/dist/adventure-v0.1.0.tar.gz
+Size: 585380 bytes (0.56 MiB)
+SHA256: 0a70bc6eb254c4fd8557f3a13b2194a58f009de35248eb0267e108985cf4cc7b
+Total files: 85
