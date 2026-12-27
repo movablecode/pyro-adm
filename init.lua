@@ -12,7 +12,6 @@ local save_mod = require("core.save")
 local M = {}
 M.VERSION = "0.2.0"
 M.list_packs = runtime.list_packs
-M.reload = function() if active_state then return runtime.reload(active_state) end return false, "no_active_state" end
 M.runtime = runtime
 M.profile = profile_mod
 M.render = render_mod
@@ -23,6 +22,11 @@ M.scene = scene_mod
 M.save = save_mod
 
 local active_state = nil
+
+function M.reload()
+  if active_state then return runtime.reload(active_state) end
+  return false, "no_active_state"
+end
 
 function M.launch(pack_dir, profile_override)
   pack_dir = pack_dir or "packs/smoke"
