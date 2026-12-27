@@ -66,5 +66,11 @@ luajit tools/audit.lua packs/<pack_id>
 Reports unused `line_id` keys and unreferenced files under `assets/`.
 Call `runtime.reload(st)` to reload pack `data`, `lines`, and `hooks` while preserving runtime state (`flags`, `vars`, `inventory`, `pos`, `party`, `clock`).
 
-## Proof Pack Reference: `packs/kq4/`
-`packs/kq4/` demonstrates running a second independent game (King's Quest IV SCI0 extract + Korean script) on the exact same `core/` runtime and `sierra` profile with zero engine changes.
+## External Plugin Packs & Dependencies (`v0.2.0`)
+Instead of bundling full games inside `adventure`, distribute each game as a separate pyro plugin package (e.g. `adventure-pack-kq4`):
+- Place `pack.lua`, `data/`, `text/`, `assets/` at the plugin root.
+- Declare `dependencies: { adventure: ">=0.2.0" }` in `pyro-plugin.moon` so pyro installs `adventure` automatically first.
+- `core/runtime.lua` (`M.list_packs`) scans both:
+  1. Built-in packs under `<adventure_root>/packs/*`
+  2. Sibling installed/local plugins (`plugins/installed/*`, `plugins/local/*`) containing `pack.lua`
+- Directory listing prefers `pyro.fs.list_dir` and falls back to `io.popen` for headless LuaJIT tests.

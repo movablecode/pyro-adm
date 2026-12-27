@@ -1,5 +1,10 @@
 # Changelog — pyro-adventure
 
+## v0.2.0 — External Pack Discovery & Dependency Model
+- **번들 KQ4 팩 이관**: `packs/kq4/` 및 `tests/test_kq4_pack.lua` 를 별도 플러그인 패키지(`adventure-pack-kq4`)로 분리.
+- **팩 스캔 확장 (`core/runtime.lua`)**: `M.list_packs()` 가 자기 플러그인 `packs/*` 뿐 아니라 형제 플러그인(`plugins/installed/*`, `plugins/local/*`) 중 `pack.lua` 를 보유한 외부 팩(`adventure-pack-*`)을 자동 탐색 (`pyro.fs.list_dir` 우선, `io.popen` 폴백).
+- **의존성 문서**: `README.md`, `PACK_SPEC.md` 에 외부 팩 및 `dependencies` 규격 추가.
+
 ## v0.1.0 — A3 (KQ4 증명 팩 + 릴리즈 준비)
 - **KQ4 증명 팩 (`packs/kq4/`)**: SCI0 추출 PIC 배경(1280×720 업스케일 WebP)과 `kq4/ko/out` 실존 문장 발췌(출처 파일·번호 주석 기록)로 두 번째 게임이 같은 코어에서 구동됨을 증명.
 - **런처/검증**: `M.list_packs("packs")` 목록에 `kq4` 포함 및 `M.launch("packs/kq4")` 정상 부팅 확인.

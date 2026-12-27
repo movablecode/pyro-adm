@@ -279,29 +279,99 @@ function M.reload(st)
   return true
 end
 
-function M.list_packs(packs_dir)
-  packs_dir = packs_dir or "packs"
+local function list_dir_entries(dir)
+  if pyro and pyro.fs and type(pyro.fs.list_dir) == "function" then
+    local ok, entries = pcall(pyro.fs.list_dir, dir)
+    if ok and type(entries) == "table" then
+      table.sort(entries)
+      return entries
+    end
+  end
   local out = {}
-  local p = io.popen('ls -1 "' .. packs_dir .. '" 2>/dev/null | sort')
+  local p = io.popen('ls -1 "' .. dir .. '" 2>/dev/null | sort')
   if not p then return out end
   for name in p:lines() do
-    local ppath = packs_dir .. "/" .. name .. "/pack.lua"
-    local f = io.open(ppath, "r")
-    if f then
-      f:close()
-      local manifest = load_lua_file(ppath)
-      if type(manifest) == "table" and manifest.id then
-        out[#out + 1] = {
-          id = manifest.id,
-          title = manifest.title or manifest.id,
-          version = manifest.version or "0.1.0",
-          profile = manifest.profile or "sierra",
-          dir = packs_dir .. "/" .. name,
-        }
-      end
+    if name and name ~= "" then
+      out[#out + 1] = name
     end
   end
   p:close()
+  return out
+end
+
+function M.plugin_root()
+  local info = debug.getinfo(1, "S")
+  local src = info and info.source or ""
+  if src:sub(1, 1) == "@" then
+    src = src:sub(2)
+  end
+  src = src:gsub("\\", "/")
+  local root = src:match("^(.*)/core/runtime%.lua$")
+  if root and root ~= "" then
+    return root
+  end
+  return "."
+end
+
+function M.sibling_plugin_roots(root)
+  root = (root or M.plugin_root()):gsub("/+$", "")
+  local plugins_base = root:match("^(.*)/installed/[^/]+$")
+    or root:match("^(.*)/local/[^/]+$")
+  if not plugins_base then
+    return {}
+  end
+  return {
+    plugins_base .. "/installed",
+    plugins_base .. "/local",
+  }
+end
+
+local function scan_packs_dir(dir, source, seen_ids, out, skip_dir)
+  if type(dir) ~= "string" or dir == "" then return end
+  dir = dir:gsub("/+$", "")
+  local entries = list_dir_entries(dir)
+  for _, name in ipairs(entries) do
+    local cand = dir .. "/" .. name
+    if (not skip_dir or cand ~= skip_dir) then
+      local ppath = cand .. "/pack.lua"
+      local f = io.open(ppath, "r")
+      if f then
+        f:close()
+        local manifest = load_lua_file(ppath)
+        if type(manifest) == "table" and manifest.id and not seen_ids[manifest.id] then
+          seen_ids[manifest.id] = true
+          out[#out + 1] = {
+            id = manifest.id,
+            title = manifest.title or manifest.id,
+            version = manifest.version or "0.1.0",
+            profile = manifest.profile or "sierra",
+            dir = cand,
+            source = source or "bundled",
+          }
+        end
+      end
+    end
+  end
+end
+
+function M.list_packs(packs_dir, opts)
+  opts = opts or {}
+  local root = (opts.plugin_root or M.plugin_root()):gsub("/+$", "")
+  local primary = packs_dir or (root .. "/packs")
+  local out = {}
+  local seen_ids = {}
+
+  -- 1. Bundled packs inside this plugin's packs/* directory
+  scan_packs_dir(primary, "bundled", seen_ids, out, nil)
+
+  -- 2. Sibling installed/local plugin directories containing pack.lua (e.g. adventure-pack-*)
+  if opts.include_siblings ~= false then
+    local sib_roots = opts.sibling_roots or M.sibling_plugin_roots(root)
+    for _, sr in ipairs(sib_roots) do
+      scan_packs_dir(sr, "plugin", seen_ids, out, root)
+    end
+  end
+
   return out
 end
 
