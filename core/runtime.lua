@@ -253,7 +253,56 @@ function M.new_state(pack, profile_override)
     _exec_actions = M.exec_actions,
     _get_text = M.text,
   }
+  local mods = pack.modules or {}
+  if mods.dungeon or (prof.movement == "grid" and pack.data and pack.data.dungeon) then
+    local ok_d, dmod = pcall(require, "modules.dungeon")
+    if ok_d and dmod and dmod.init then dmod.init(st) end
+  end
+  if mods.rpg or (prof.rpg and pack.data and pack.data.party) then
+    local ok_r, rmod = pcall(require, "modules.rpg")
+    if ok_r and rmod and rmod.init then rmod.init(st) end
+  end
   return st
+end
+
+function M.reload(st)
+  if not st or not st.pack or not st.pack.dir then
+    return false, "no_pack_dir"
+  end
+  local fresh, err = M.load_pack(st.pack.dir, { profile = st.profile })
+  if not fresh then return false, err end
+  st.pack.data = fresh.data
+  st.pack.lines = fresh.lines
+  st.pack.hooks = fresh.hooks
+  st.pack.modules = fresh.modules
+  st.pack.manifest = fresh.manifest
+  return true
+end
+
+function M.list_packs(packs_dir)
+  packs_dir = packs_dir or "packs"
+  local out = {}
+  local p = io.popen('ls -1 "' .. packs_dir .. '" 2>/dev/null | sort')
+  if not p then return out end
+  for name in p:lines() do
+    local ppath = packs_dir .. "/" .. name .. "/pack.lua"
+    local f = io.open(ppath, "r")
+    if f then
+      f:close()
+      local manifest = load_lua_file(ppath)
+      if type(manifest) == "table" and manifest.id then
+        out[#out + 1] = {
+          id = manifest.id,
+          title = manifest.title or manifest.id,
+          version = manifest.version or "0.1.0",
+          profile = manifest.profile or "sierra",
+          dir = packs_dir .. "/" .. name,
+        }
+      end
+    end
+  end
+  p:close()
+  return out
 end
 
 local function find_hotspot(st, hs_id)

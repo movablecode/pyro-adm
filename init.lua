@@ -10,7 +10,9 @@ local scene_mod = require("core.scene")
 local save_mod = require("core.save")
 
 local M = {}
-M.VERSION = "0.1.0"
+M.VERSION = "0.2.0"
+M.list_packs = runtime.list_packs
+M.reload = function() if active_state then return runtime.reload(active_state) end return false, "no_active_state" end
 M.runtime = runtime
 M.profile = profile_mod
 M.render = render_mod
@@ -35,9 +37,11 @@ function M.state()
   return active_state
 end
 
-function M.open_launcher()
+function M.open_launcher(pack_dir, profile_override)
+  local packs = runtime.list_packs("packs")
+  pack_dir = pack_dir or (packs[1] and packs[1].dir) or "packs/smoke"
   if pyro and pyro.game and type(pyro.game.open) == "function" then
-    local st, err = M.launch("packs/smoke")
+    local st, err = M.launch(pack_dir, profile_override)
     if not st then return nil, err end
     return pyro.game.open({
       title = st.pack.title or "pyro-adventure",
@@ -57,7 +61,7 @@ function M.open_launcher()
       end,
     })
   end
-  return M.launch("packs/smoke")
+  return M.launch(pack_dir, profile_override)
 end
 
 if pyro and type(pyro.command) == "function" then

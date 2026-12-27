@@ -61,10 +61,40 @@ function M.build_frame(st)
     return frame
   end
 
+  if st.mode == "combat" and st.combat then
+    local dg = st.pack and st.pack.data and st.pack.data.dungeon
+    local cell = (dg and dg.cells and st.pos) and dg.cells[st.pos.cell] or nil
+    frame.bg = cell and cell.image or nil
+    frame.combat = {
+      encounter_id = st.combat.encounter_id,
+      turn = st.combat.turn,
+      status = st.combat.status,
+      enemies = st.combat.enemies,
+      party = st.party and st.party.members or {},
+      commands = { "attack", "spell", "item", "flee" },
+    }
+    if frame.bg then
+      frame.commands[#frame.commands + 1] = { op = "image", path = frame.bg, x = 0, y = 0, w = res.w, h = res.h }
+    end
+    frame.commands[#frame.commands + 1] = { op = "rect", x = 40, y = res.h - 190, w = res.w - 80, h = 150, color = "#0b1018d8" }
+    local en = st.combat.enemies and st.combat.enemies[1]
+    if en then
+      local label = tostring(en.id) .. " HP " .. tostring(en.hp) .. "/" .. tostring(en.max_hp or en.hp)
+      frame.commands[#frame.commands + 1] = { op = "text", text = label, x = 80, y = res.h - 160 }
+    end
+    frame.commands[#frame.commands + 1] = { op = "text", text = "[1] Attack  [2] Spell  [3] Item  [4] Flee", x = 80, y = res.h - 100 }
+    return frame
+  end
+
   local rooms = (st.pack and st.pack.data and st.pack.data.rooms) or {}
   local room = rooms[st.room_id]
   frame.room_id = st.room_id
   frame.bg = room and room.bg or nil
+  if not frame.bg and prof.movement == "grid" and st.pos then
+    local dg = st.pack and st.pack.data and st.pack.data.dungeon
+    local cell = dg and dg.cells and dg.cells[st.pos.cell]
+    frame.bg = cell and cell.image or nil
+  end
   frame.subtitle = st.subtitle and st.subtitle.text or nil
   frame.dialogue = st.dialogue
 

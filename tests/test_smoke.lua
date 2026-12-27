@@ -83,5 +83,26 @@ for _, pid in ipairs({ "sierra", "lucasarts", "revolution" }) do
   end
 end
 
+-- Optional 4th profile smoke: packs/rpg_smoke (first_person_rpg)
+local rf = io.open("packs/rpg_smoke/pack.lua", "rb")
+if rf then
+  rf:close()
+  local rpack, rerr = rt.load_pack("packs/rpg_smoke", { profile = "first_person_rpg" })
+  check("rpg_smoke load_pack succeeds", rpack ~= nil, tostring(rerr))
+  if rpack then
+    local rprof = prof_mod.load("first_person_rpg")
+    check("first_person_rpg profile loads", rprof ~= nil and rprof.movement == "grid")
+    if rprof then
+      local rst = rt.new_state(rpack, rprof)
+      check("rpg_smoke state created", rst ~= nil)
+      local ok_dg, dg = pcall(require, "modules.dungeon")
+      if ok_dg and type(dg.init) == "function" then
+        dg.init(rst, rpack.data.dungeon)
+        check("rpg_smoke dungeon initialized", rst.pos ~= nil and rst.pos.cell ~= nil)
+      end
+    end
+  end
+end
+
 print(string.format("ADV smoke tests: %d passed, %d failed", pass, fail))
 os.exit(fail == 0 and 0 or 1)

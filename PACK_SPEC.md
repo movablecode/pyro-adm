@@ -52,3 +52,16 @@ Checks profile validity, `start_room`, room reachability, `line_id` existence ac
 ## Strings & Lua 5.1 Compatibility
 - Reference all display text via `line_id` keys in `text/ko/lines.lua`.
 - Target Lua 5.1 / LuaJIT (use `["goto"]` for dialogue tree transitions, never bare `goto`).
+
+## Optional Modules (`modules/` — A2)
+Enable modules in `pack.lua` via `modules = { dungeon = true, rpg = true, combat = true }`:
+- `data/dungeon.lua` (`modules/dungeon.lua`): grid `{ w, h }`, `start_cell`, `start_facing`, `cells[id] = { x, y, image, walls={n,e,s,w}, exits={ dir={cell, locked} } }`.
+- `data/party.lua` & `data/progression.lua` (`modules/rpg.lua`): `members = { { id, name, hp, max_hp, mp, max_mp, str, dex, def, level, xp, spells, equipment } }`, level-up `thresholds` and `growth`.
+- `data/spells.lua` & `data/encounters.lua` (`modules/combat.lua`): turn-based commands (`attack`/`spell`/`item`/`flee`), seeded deterministic RNG, `on_win`/`on_lose` actions.
+
+## Audit & Hot Reload
+```bash
+luajit tools/audit.lua packs/<pack_id>
+```
+Reports unused `line_id` keys and unreferenced files under `assets/`.
+Call `runtime.reload(st)` to reload pack `data`, `lines`, and `hooks` while preserving runtime state (`flags`, `vars`, `inventory`, `pos`, `party`, `clock`).

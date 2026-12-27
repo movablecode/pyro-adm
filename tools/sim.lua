@@ -56,4 +56,35 @@ for _, pid in ipairs({ "sierra", "lucasarts", "revolution" }) do
     print(string.format("  [%s] %s", pid, table.concat(events, " -> ")))
   end
 end
+-- Optional RPG combat sequence when packs/rpg_smoke exists
+local rf = io.open("packs/rpg_smoke/pack.lua", "rb")
+if rf then
+  rf:close()
+  local ok_rpg, rpg_mod = pcall(require, "modules.rpg")
+  local ok_cb, cb_mod = pcall(require, "modules.combat")
+  local ok_dg, dg_mod = pcall(require, "modules.dungeon")
+  if ok_rpg and ok_cb and ok_dg then
+    local rpack = rt.load_pack("packs/rpg_smoke", { profile = "first_person_rpg" })
+    if rpack then
+      local rprof = prof_mod.load("first_person_rpg")
+      local rst = rt.new_state(rpack, rprof)
+      dg_mod.init(rst)
+      rpg_mod.init(rst)
+      local enc = rpack.data.encounters and rpack.data.encounters[1]
+      local log = { "cell@" .. tostring(rst.pos and rst.pos.cell) }
+      if dg_mod.move(rst, "forward") then
+        log[#log + 1] = "move@" .. tostring(rst.pos and rst.pos.cell)
+      end
+      if enc and cb_mod.start(rst, enc.id, { seed = 7 }) then
+        local member = rpg_mod.get_member(rst)
+        local _, status = cb_mod.command(rst, { type = "attack", actor = member and member.id, target = 1 })
+        log[#log + 1] = "combat(" .. tostring(enc.id) .. ")->" .. tostring(status)
+      end
+      print("  [first_person_rpg] " .. table.concat(log, " -> "))
+    else
+      print("  [first_person_rpg] load_pack SKIP (profile validation pending)")
+    end
+  end
+end
+
 print("SIM DONE")

@@ -3,8 +3,8 @@
 local M = {}
 
 local VALID_VERB_BAR = { always = true, none = true }
-local VALID_CURSOR = { verb = true, smart2 = true, smart1 = true, sentence = true }
-local VALID_INV_STYLE = { grid = true, bar = true }
+local VALID_CURSOR = { verb = true, smart2 = true, smart1 = true, sentence = true, fp_nav = true }
+local VALID_INV_STYLE = { grid = true, bar = true, panel = true }
 local VALID_DIALOGUE = { topic_popup = true, tree = true, closeup_tree = true }
 local VALID_SCHEDULE = { off = true, scripted = true, autonomous = true }
 local VALID_SCENE_KIND = { narration = true, cutscene = true, closeup = true, choice = true, ending = true }
@@ -58,6 +58,12 @@ function M.validate(profile)
   end
   if type(profile.death) ~= "table" or type(profile.death.enabled) ~= "boolean" then
     errs[#errs + 1] = "invalid profile.death (expected {enabled=boolean})"
+  end
+  if profile.movement ~= nil and profile.movement ~= "room" and profile.movement ~= "grid" then
+    errs[#errs + 1] = "invalid profile.movement: " .. tostring(profile.movement)
+  end
+  if profile.combat ~= nil and profile.combat ~= "none" and profile.combat ~= "turn_based" then
+    errs[#errs + 1] = "invalid profile.combat: " .. tostring(profile.combat)
   end
   if profile.default_scene_kind ~= nil and not VALID_SCENE_KIND[profile.default_scene_kind] then
     errs[#errs + 1] = "invalid profile.default_scene_kind: " .. tostring(profile.default_scene_kind)

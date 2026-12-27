@@ -61,6 +61,9 @@ function M.serialize(st)
     inventory = st.inventory or {},
     seen_topics = st.seen_topics or {},
     once_done = st.once_done or {},
+    pos = st.pos,
+    visited_cells = st.visited_cells,
+    party = st.party,
   }
   return "return " .. dump_val(payload, 0) .. "\n"
 end
@@ -98,6 +101,9 @@ function M.apply(st, data)
   st.inventory = data.inventory or {}
   st.seen_topics = data.seen_topics or {}
   st.once_done = data.once_done or {}
+  if data.pos ~= nil then st.pos = data.pos end
+  if data.visited_cells ~= nil then st.visited_cells = data.visited_cells end
+  if data.party ~= nil then st.party = data.party end
   st.dialogue = nil
   st.scene = nil
   return true
