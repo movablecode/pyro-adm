@@ -8,6 +8,7 @@ local dialogue_mod = require("core.dialogue")
 local inventory_mod = require("core.inventory")
 local scene_mod = require("core.scene")
 local save_mod = require("core.save")
+local debug_output = require("core.debug_output")
 
 local M = {}
 M.VERSION = "0.2.0"
@@ -20,20 +21,44 @@ M.dialogue = dialogue_mod
 M.inventory = inventory_mod
 M.scene = scene_mod
 M.save = save_mod
+M.debug_output = debug_output
 
 local active_state = nil
 
 function M.reload()
-  if active_state then return runtime.reload(active_state) end
+  if active_state then
+    local ok, err = runtime.reload(active_state)
+    if ok then
+      debug_output.info("ADM reload OK")
+    else
+      debug_output.error("ADM reload failed: " .. tostring(err))
+    end
+    return ok, err
+  end
   return false, "no_active_state"
 end
 
 function M.launch(pack_dir, profile_override)
   pack_dir = pack_dir or "packs/smoke"
   local pack, err = runtime.load_pack(pack_dir, { profile = profile_override })
-  if not pack then return nil, err end
+  if not pack then
+    debug_output.open("Debug Output: pyro-adventure")
+    debug_output.error("ADM load_pack failed (" .. tostring(pack_dir) .. "): " .. tostring(err))
+    return nil, err
+  end
   local st = runtime.new_state(pack, profile_override)
   active_state = st
+  debug_output.reset_last_error()
+  debug_output.open("Debug Output: " .. (pack.title or "pyro-adventure"))
+  debug_output.info(string.format(
+    "ADM v%s launch: title=%q pack=%s profile=%s %dx%d",
+    M.VERSION,
+    tostring(pack.title or "pyro-adventure"),
+    tostring(pack_dir),
+    tostring(st.profile and st.profile.id or "default"),
+    st.profile and st.profile.resolution and st.profile.resolution.w or 0,
+    st.profile and st.profile.resolution and st.profile.resolution.h or 0
+  ))
   return st, nil
 end
 
@@ -52,16 +77,20 @@ function M.open_launcher(pack_dir, profile_override)
       width = st.profile.resolution.w,
       height = st.profile.resolution.h,
       on_click = function(x, y, btn)
-        input_mod.handle_click(st, x, y, btn)
+        local ok, err = pcall(input_mod.handle_click, st, x, y, btn)
+        if not ok then debug_output.error("on_click: " .. tostring(err)) end
       end,
       on_hover = function(x, y)
-        input_mod.hover(st, x, y)
+        local ok, err = pcall(input_mod.hover, st, x, y)
+        if not ok then debug_output.error_once("on_hover: " .. tostring(err)) end
       end,
       on_tick = function(dt)
-        scene_mod.tick(st, dt)
+        local ok, err = pcall(scene_mod.tick, st, dt)
+        if not ok then debug_output.error_once("on_tick: " .. tostring(err)) end
       end,
       on_render = function(px)
-        render_mod.render(st, px)
+        local ok, err = pcall(render_mod.render, st, px)
+        if not ok then debug_output.error_once("on_render: " .. tostring(err)) end
       end,
     })
   end
