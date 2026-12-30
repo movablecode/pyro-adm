@@ -31,4 +31,4 @@ bash tools/release.sh
 See [MANUAL.md](MANUAL.md) and [PACK_SPEC.md](PACK_SPEC.md).
 
 ## Robust Code
-ADM follows Pyro's **`docs/ROBUST_CODE.md`** reliability principles (fail-open optional features, data-driven limits, boundary validation, errors as data, bounded loops). See the **Robust Code Checklist & Audit** section in `MANUAL.md`.
+ADM follows Pyro's **`docs/PYRO_ROBUSTNESS.md`** reliability principles (fail-open optional features, data-driven limits, boundary validation, errors as data, bounded loops). See **`docs/ADM_ROBUSTNESS.md`** and the **Robust Code Checklist & Audit** section in `MANUAL.md`.

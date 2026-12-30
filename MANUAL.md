@@ -57,7 +57,7 @@ bash tools/release.sh
 
 ## Robust Code Checklist & Audit
 
-ADM (`pyro-adventure`) follows Pyro's cross-system **`docs/ROBUST_CODE.md`** principles: *no hardcoded limit, validation check, or environment difference should crash or freeze the game.*
+ADM (`pyro-adventure`) follows Pyro's cross-system **`docs/PYRO_ROBUSTNESS.md`** principles (full doc: **`docs/ADM_ROBUSTNESS.md`**): *no hardcoded limit, validation check, or environment difference should crash or freeze the game.*
 
 ### Checklist (for ADM & adventure packs)
 - [ ] **Fail-open optional features:** Wrap `pyro.tui`, `pyro.fs`, audio, and `io.open` calls in `pcall`; missing optional pack files should warn/skip rather than crash.
