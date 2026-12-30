@@ -129,10 +129,10 @@ function M.new(opts)
     for _, a in ipairs(list) do
       local s = world.depth_scale(a.y, room and room.scale)
       local l, t, w, h = a:bounds(s)
-      local _, m = a:resolve_motion(a.state, a.dir)
+      local _, m, flip_x = a:resolve_motion(a.state, a.dir)
       local sp = load_img(m and m.path or a.sprite)
       if sp then
-        g.sprite(sp, math.floor(l), math.floor(t), { sx = s, sy = s })
+        g.sprite(sp, math.floor(l), math.floor(t), { sx = s, sy = s, flip_x = flip_x and true or nil })
       else
         g.fill(math.floor(l), math.floor(t), math.floor(w), math.floor(h), to_hex(a.color, "#3A86FF"))
       end

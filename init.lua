@@ -25,7 +25,7 @@ local save = require("modules.save")
 local renderer_mod = require("modules.renderer")
 
 local M = {
-  VERSION = "0.1.0",
+  VERSION = "0.2.0",
   SELF_DIR = SELF_DIR,
   modules = {
     debug_output = debug_output,
@@ -157,14 +157,33 @@ function M.new(opts)
         end
         if type(merged.sprites) == "table" and self.pack_dir then
           local resolved = {}
-          for d, path in pairs(merged.sprites) do
-            if type(path) == "string" and not path:match("^/") then
-              resolved[d] = self.pack_dir .. "/" .. path
+          for d, entry in pairs(merged.sprites) do
+            if type(entry) == "string" and not entry:match("^/") then
+              resolved[d] = self.pack_dir .. "/" .. entry
+            elseif type(entry) == "table" and type(entry.path) == "string" and not entry.path:match("^/") then
+              local copy = {}
+              for ek, ev in pairs(entry) do copy[ek] = ev end
+              copy.path = self.pack_dir .. "/" .. entry.path
+              resolved[d] = copy
             else
-              resolved[d] = path
+              resolved[d] = entry
             end
           end
           merged.sprites = resolved
+        end
+        if type(merged.motions) == "table" and self.pack_dir then
+          local resolved_m = {}
+          for cid, entry in pairs(merged.motions) do
+            if type(entry) == "table" and type(entry.path) == "string" and not entry.path:match("^/") then
+              local copy = {}
+              for ek, ev in pairs(entry) do copy[ek] = ev end
+              copy.path = self.pack_dir .. "/" .. entry.path
+              resolved_m[cid] = copy
+            else
+              resolved_m[cid] = entry
+            end
+          end
+          merged.motions = resolved_m
         end
         self.actors[sp.id] = actor_mod.new(merged)
       end

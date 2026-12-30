@@ -28,7 +28,7 @@ local function assert_eq(a, b, msg)
   end
 end
 
-print("=== pyro-adm v0.1.0 tests (standalone, zero ACM dependency) ===")
+print("=== pyro-adm v0.2.0 tests (standalone, 8-dir model, zero ACM dependency) ===")
 
 local adm = require("init")
 local world = require("modules.world")
@@ -54,25 +54,87 @@ test("world: point_in_polygon & clamp_to_polygon", function()
   assert(world.depth_scale(680, { y_far = 400, y_near = 680, s_far = 0.8, s_near = 1.0 }) > 0.99)
 end)
 
-test("actor: 4-direction clip IDs, single-sprite fallback & FLF linkage", function()
-  assert_eq(actor_mod.dir_from_delta(-10, 2), "L")
-  assert_eq(actor_mod.dir_from_delta(10, 2), "R")
-  assert_eq(actor_mod.dir_from_delta(1, -10), "UP")
-  assert_eq(actor_mod.dir_from_delta(1, 10), "DOWN")
-  assert_eq(actor_mod.clip_id("walk", "UP"), "M_WALK_UP")
+test("actor: 8-direction clip IDs, dir_from_delta 8 octants, flip resolution & FLF linkage", function()
+  -- 8 octants (screen coords: +x right, +y down=front, -y up=back)
+  assert_eq(actor_mod.dir_from_delta(10, 0), "right")
+  assert_eq(actor_mod.dir_from_delta(10, 10), "front_right")
+  assert_eq(actor_mod.dir_from_delta(0, 10), "front")
+  assert_eq(actor_mod.dir_from_delta(-10, 10), "front_left")
+  assert_eq(actor_mod.dir_from_delta(-10, 0), "left")
+  assert_eq(actor_mod.dir_from_delta(-10, -10), "back_left")
+  assert_eq(actor_mod.dir_from_delta(0, -10), "back")
+  assert_eq(actor_mod.dir_from_delta(10, -10), "back_right")
+  -- tiny delta keeps fallback (normalized)
+  assert_eq(actor_mod.dir_from_delta(0, 0, "UP"), "back")
+  assert_eq(actor_mod.dir_from_delta(0, 0, "DOWN"), "front")
+  assert_eq(actor_mod.dir_from_delta(0, 0, "L"), "left")
+  assert_eq(actor_mod.dir_from_delta(0, 0, "R"), "right")
 
+  -- clip IDs (all 8 dirs + legacy 4-dir aliases)
+  assert_eq(actor_mod.clip_id("walk", "front"), "M_WALK_FRONT")
+  assert_eq(actor_mod.clip_id("walk", "front_left"), "M_WALK_FRONT_LEFT")
+  assert_eq(actor_mod.clip_id("walk", "left"), "M_WALK_LEFT")
+  assert_eq(actor_mod.clip_id("walk", "back_left"), "M_WALK_BACK_LEFT")
+  assert_eq(actor_mod.clip_id("walk", "back"), "M_WALK_BACK")
+  assert_eq(actor_mod.clip_id("walk", "back_right"), "M_WALK_BACK_RIGHT")
+  assert_eq(actor_mod.clip_id("walk", "right"), "M_WALK_RIGHT")
+  assert_eq(actor_mod.clip_id("walk", "front_right"), "M_WALK_FRONT_RIGHT")
+  assert_eq(actor_mod.clip_id("walk", "UP"), "M_WALK_BACK")
+  assert_eq(actor_mod.clip_id("walk", "DOWN"), "M_WALK_FRONT")
+
+  -- derived direction resolves to canonical clip + flip_x = true
   local a = actor_mod.new({
     id = "hero",
     sprite = "hero.png",
     motions = {
-      M_TURN_UP = { path = "turn.png", frames = 2, fps = 10, loop = false, link_to = "M_WALK_UP" },
-      M_WALK_UP = { path = "walk.png", frames = 4, fps = 10, loop = true },
+      M_TURN_BACK_LEFT = { path = "turn_bl.png", frames = 2, fps = 10, loop = false, link_to = "M_WALK_BACK_LEFT" },
+      M_WALK_FRONT = { path = "walk_front.png", frames = 4, fps = 10, loop = true },
+      M_WALK_FRONT_LEFT = { path = "walk_fl.png", frames = 4, fps = 10, loop = true, allow_flip = true, flip_gives = "front_right" },
+      M_WALK_LEFT = { path = "walk_l.png", frames = 4, fps = 10, loop = true, allow_flip = false },
+      M_WALK_BACK_LEFT = { path = "walk_bl.png", frames = 4, fps = 10, loop = true, allow_flip = true, flip_gives = "back_right" },
     },
   })
-  a:set_state("turn", "UP")
+
+  local cid_fr, m_fr, fx_fr = a:resolve_motion("walk", "front_right")
+  assert_eq(cid_fr, "M_WALK_FRONT_LEFT")
+  assert_eq(m_fr.path, "walk_fl.png")
+  assert_eq(fx_fr, true, "front_right must flip front_left")
+
+  local cid_br, m_br, fx_br = a:resolve_motion("walk", "back_right")
+  assert_eq(cid_br, "M_WALK_BACK_LEFT")
+  assert_eq(m_br.path, "walk_bl.png")
+  assert_eq(fx_br, true, "back_right must flip back_left")
+
+  -- allow_flip = false prevents flipping and falls back to same-state front
+  local cid_r, m_r, fx_r = a:resolve_motion("walk", "right")
+  assert_eq(cid_r, "M_WALK_FRONT")
+  assert_eq(m_r.path, "walk_front.png")
+  assert_eq(fx_r, false, "allow_flip=false must not flip left clip")
+
+  -- FLF link_to works with underscored 8-dir IDs
+  a:set_state("turn", "back_left")
   a:update_anim(0.25)
   assert_eq(a.state, "walk", "FLF link_to must transition to walk")
-  assert_eq(a.dir, "UP", "FLF link_to must keep UP dir")
+  assert_eq(a.dir, "back_left", "FLF link_to must keep back_left dir")
+
+  -- Legacy 4-dir static sprites table stays compatible
+  local leg = actor_mod.new({
+    id = "legacy",
+    dir = "R",
+    sprites = {
+      L = "leg_l.png",
+      R = "leg_r.png",
+      UP = "leg_up.png",
+      DOWN = "leg_down.png",
+    },
+  })
+  assert_eq(leg.dir, "right")
+  local _, ml, fxl = leg:resolve_motion("idle", "L")
+  assert_eq(ml.path, "leg_l.png")
+  assert_eq(fxl, false)
+  local _, mu, fxu = leg:resolve_motion("idle", "UP")
+  assert_eq(mu.path, "leg_up.png")
+  assert_eq(fxu, false)
 end)
 
 test("action_queue: push, push_front, cancel_category, hold/release", function()
