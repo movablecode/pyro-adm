@@ -1,0 +1,28 @@
+return {
+  player = {
+    id = "player",
+    name = "Alex",
+    speed = 280,
+    reach = 110,
+    w = 80,
+    h = 160,
+    anchor_x = 0.5,
+    anchor_y = 1.0,
+    color = 0x3A86FF,
+    sprite = "assets/player.png",
+  },
+  npc = {
+    id = "npc",
+    name = "Guide",
+    speed = 180,
+    reach = 100,
+    w = 80,
+    h = 160,
+    anchor_x = 0.5,
+    anchor_y = 1.0,
+    color = 0xFF6B6B,
+    sprite = "assets/npc.png",
+    talk_script = "talk_npc",
+    look_script = "look_npc",
+  },
+}
