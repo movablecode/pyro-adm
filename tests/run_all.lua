@@ -28,7 +28,7 @@ local function assert_eq(a, b, msg)
   end
 end
 
-print("=== pyro-adm v0.2.0 tests (standalone, 8-dir model, zero ACM dependency) ===")
+print("=== pyro-adm v0.3.0 tests (standalone, 8-dir + v0.3 common motions) ===")
 
 local adm = require("init")
 local world = require("modules.world")
@@ -135,6 +135,149 @@ test("actor: 8-direction clip IDs, dir_from_delta 8 octants, flip resolution & F
   local _, mu, fxu = leg:resolve_motion("idle", "UP")
   assert_eq(mu.path, "leg_up.png")
   assert_eq(fxu, false)
+end)
+
+test("actor v0.3: variants (random/sequence/first), rewind ping-pong, snap & clip_ids", function()
+  -- v0.3 lowercase clip_id + parse_clip_id (including multi-word states)
+  assert_eq(actor_mod.v03_clip_id("walk", "front_left"), "walk_front_left")
+  assert_eq(actor_mod.v03_clip_id("talk", "back_left"), "talk_back_left")
+  assert_eq(actor_mod.v03_clip_id("idle_bored", "front_left"), "idle_bored_front_left")
+  assert_eq(actor_mod.v03_clip_id("idle_signature", "front_left"), "idle_signature_front_left")
+  assert_eq(actor_mod.v03_clip_id("transition", "front_left"), "transition_front_left")
+  local ps, pd = actor_mod.parse_clip_id("idle_bored_back_left")
+  assert_eq(ps, "idle_bored")
+  assert_eq(pd, "back_left")
+  local ps2, pd2 = actor_mod.parse_clip_id("M_IDLE_SIGNATURE_FRONT_LEFT")
+  assert_eq(ps2, "idle_signature")
+  assert_eq(pd2, "front_left")
+
+  -- 1) Variants: deterministic seeded random pick + locked during update_anim
+  local seq = { 2, 1, 2 }
+  local si = 0
+  local hero = actor_mod.new({
+    id = "bj",
+    dir = "front_left",
+    rng = function(n)
+      si = si + 1
+      local v = seq[((si - 1) % #seq) + 1]
+      return ((v - 1) % n) + 1
+    end,
+    motions = {
+      talk_front_left = {
+        pick = "random",
+        variants = {
+          { path = "talk_fl_a.png", frames = 4, fps = 10, loop = true },
+          { path = "talk_fl_b.png", frames = 4, fps = 10, loop = true },
+        },
+      },
+      idle_front_left = {
+        pick = "sequence",
+        variants = {
+          { path = "idle_breath.png", frames = 2, fps = 10, loop = true },
+          { path = "idle_shift.png", frames = 2, fps = 10, loop = true },
+        },
+      },
+      idle_bored_front_left = {
+        pick = "first",
+        variants = {
+          { path = "bored_1.png", frames = 2, fps = 10, loop = true },
+          { path = "bored_2.png", frames = 2, fps = 10, loop = true },
+        },
+      },
+      transition_front_left = {
+        path = "trans_fl_bl.png",
+        frames = 4,
+        fps = 10,
+        loop = true,
+        rewind = true,
+      },
+      talk_back_left = {
+        path = "talk_bl.png",
+        frames = 4,
+        fps = 10,
+        loop = false,
+        rewind = true,
+      },
+    },
+  })
+
+  -- idle_front_left picked variant 1 during actor.new(); sequence advances to 2 on next repick
+  local _, m_idle1 = hero:resolve_motion("idle", "front_left")
+  assert_eq(m_idle1.path, "idle_breath.png")
+  hero:set_state("idle", "front_left", { repick = true })
+  local _, m_idle2 = hero:resolve_motion("idle", "front_left")
+  assert_eq(m_idle2.path, "idle_shift.png")
+
+  -- talk_front_left random pick follows deterministic seq {2, 1, 2}
+  hero:set_state("talk", "front_left")
+  local _, mt1, _, v1 = hero:resolve_motion("talk", "front_left")
+  assert_eq(v1, 2)
+  assert_eq(mt1.path, "talk_fl_b.png")
+  -- update_anim keeps the chosen variant locked across frames
+  hero:update_anim(0.15)
+  local _, mt1b = hero:resolve_motion("talk", "front_left")
+  assert_eq(mt1b.path, "talk_fl_b.png")
+  -- explicit repick advances RNG to 1
+  hero:set_state("talk", "front_left", { repick = true })
+  local _, mt2, _, v2 = hero:resolve_motion("talk", "front_left")
+  assert_eq(v2, 1)
+  assert_eq(mt2.path, "talk_fl_a.png")
+
+  -- pick = "first" always selects index 1
+  hero:set_state("idle_bored", "front_left")
+  local _, mb = hero:resolve_motion("idle_bored", "front_left")
+  assert_eq(mb.path, "bored_1.png")
+
+  -- derived direction flips v0.3 lowercase clip (talk_front_right -> talk_front_left + flip_x)
+  local ck, _, cfx = hero:resolve_motion("talk", "front_right")
+  assert_eq(ck, "talk_front_left")
+  assert_eq(cfx, true)
+
+  -- 2) Rewind (ping-pong) looping playback: 1, 2, 3, 4, 3, 2, 1
+  hero:set_state("transition", "front_left")
+  local expected_loop = { 1, 2, 3, 4, 3, 2, 1 }
+  assert_eq(hero.frame_index, expected_loop[1])
+  for i = 2, #expected_loop do
+    hero:update_anim(0.1)
+    assert_eq(hero.frame_index, expected_loop[i], "rewind loop frame " .. i)
+  end
+
+  -- Rewind non-looping playback plays forward+back (7 steps) then returns to idle frame 1
+  hero:set_state("talk", "back_left")
+  hero:update_anim(0.5) -- raw_idx=5 -> frame 2 reversing
+  assert_eq(hero.frame_index, 2)
+  assert_eq(hero.anim_reverse, true)
+  hero:update_anim(0.25) -- raw_idx=7 >= total(7) -> finished -> idle
+  assert_eq(hero.state, "idle")
+  assert_eq(hero.frame_index, 1)
+
+  -- 3) Snap-on-stop & direction/action separation
+  assert_eq(actor_mod.snap_idle_dir("front"), "front_left")
+  assert_eq(actor_mod.snap_idle_dir("left"), "front_left")
+  assert_eq(actor_mod.snap_idle_dir("right"), "front_right")
+  assert_eq(actor_mod.snap_idle_dir("back"), "back_left")
+  assert_eq(actor_mod.snap_idle_dir("back_right"), "back_right")
+
+  -- pick_facing_dir with target vs freelook (70:30 preference)
+  hero.x, hero.y = 100, 100
+  assert_eq(actor_mod.pick_facing_dir(hero, { x = 50, y = 150 }), "front_left")
+  assert_eq(actor_mod.pick_facing_dir(hero, { x = 150, y = 150 }), "front_right")
+  assert_eq(actor_mod.pick_facing_dir(hero, { x = 50, y = 50 }), "back_left")
+  assert_eq(actor_mod.pick_facing_dir(hero, { x = 150, y = 50 }), "back_right")
+  assert_eq(actor_mod.pick_facing_dir(hero, nil, { rng = function() return 0.5 end }), "front_left")
+  assert_eq(actor_mod.pick_facing_dir(hero, nil, { rng = function() return 0.8 end }), "back_left")
+
+  -- Walk action snaps cardinal stop direction to nearest half-side
+  local actions_mod = require("modules.actions")
+  hero.x, hero.y, hero.speed = 100, 100, 1000
+  local wact = actions_mod.walk(hero, 150, 100) -- pure +x ("right")
+  local ctx_stub = { room = { width = 640, height = 360 } }
+  wact:start(ctx_stub)
+  assert_eq(hero.dir, "right")
+  local status = wact:update(0.1)
+  assert_eq(status, "done")
+  assert_eq(hero.state, "idle")
+  assert_eq(hero.dir, "front_right", "walk stopping from right must snap to front_right")
 end)
 
 test("action_queue: push, push_front, cancel_category, hold/release", function()

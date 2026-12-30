@@ -48,7 +48,8 @@ function M.walk(actor, tx, ty)
         table.remove(self.waypoints, 1)
         if #self.waypoints == 0 then
           self.waypoints = nil
-          actor:set_state("idle", actor_mod.dir_from_delta(dx, dy, actor.dir))
+          local stop_dir = actor_mod.snap_idle_dir(actor_mod.dir_from_delta(dx, dy, actor.dir))
+          actor:set_state("idle", stop_dir)
           return "done"
         end
         local nxt = self.waypoints[1]
@@ -63,7 +64,7 @@ function M.walk(actor, tx, ty)
     end,
     cancel = function(self)
       self.waypoints = nil
-      actor:set_state("idle")
+      actor:set_state("idle", actor_mod.snap_idle_dir(actor.dir))
     end,
   }
 end

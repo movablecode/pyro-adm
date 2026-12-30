@@ -3,6 +3,8 @@
 -- exclusively to the game-registered presenter callback (`say`, `clear_say`, `choice`).
 -- ADM NEVER draws dialog UI directly.
 
+local actor_mod = require("modules.actor")
+
 local M = {}
 
 local function fallback_say(ctx, speaker, text, opts)
@@ -24,10 +26,17 @@ function M.new(ctx)
     history = {},
   }
 
-  local function set_speaker_state(speaker_id, state)
+  local function set_speaker_state(speaker_id, state, target)
     if not speaker_id or not d.ctx or not d.ctx.actors then return end
     local act = d.ctx.actors[speaker_id]
-    if act then act:set_state(state) end
+    if not act then return end
+    if target then
+      local t = (type(target) == "string") and d.ctx.actors[target] or target
+      local dir = actor_mod.pick_facing_dir(act, t, { rng = act.rng })
+      act:set_state(state, dir)
+    else
+      act:set_state(state)
+    end
   end
 
   local function stop_previous_speaker()
@@ -55,7 +64,7 @@ function M.new(ctx)
     }
     d.elapsed = 0
     d.history[#d.history + 1] = d.current_line
-    set_speaker_state(spk, "talk")
+    set_speaker_state(spk, "talk", step and step.target)
 
     local p = d.ctx and d.ctx.presenter
     if p and type(p.say) == "function" then

@@ -25,7 +25,7 @@ local save = require("modules.save")
 local renderer_mod = require("modules.renderer")
 
 local M = {
-  VERSION = "0.2.0",
+  VERSION = "0.3.0",
   SELF_DIR = SELF_DIR,
   modules = {
     debug_output = debug_output,
@@ -174,10 +174,30 @@ function M.new(opts)
         if type(merged.motions) == "table" and self.pack_dir then
           local resolved_m = {}
           for cid, entry in pairs(merged.motions) do
-            if type(entry) == "table" and type(entry.path) == "string" and not entry.path:match("^/") then
+            if type(entry) == "table" then
               local copy = {}
               for ek, ev in pairs(entry) do copy[ek] = ev end
-              copy.path = self.pack_dir .. "/" .. entry.path
+              if type(copy.path) == "string" and not copy.path:match("^/") then
+                copy.path = self.pack_dir .. "/" .. copy.path
+              end
+              if type(copy.variants) == "table" then
+                local rvars = {}
+                for vi, v in ipairs(copy.variants) do
+                  if type(v) == "string" and not v:match("^/") then
+                    rvars[vi] = self.pack_dir .. "/" .. v
+                  elseif type(v) == "table" then
+                    local vcopy = {}
+                    for vk, vv in pairs(v) do vcopy[vk] = vv end
+                    if type(vcopy.path) == "string" and not vcopy.path:match("^/") then
+                      vcopy.path = self.pack_dir .. "/" .. vcopy.path
+                    end
+                    rvars[vi] = vcopy
+                  else
+                    rvars[vi] = v
+                  end
+                end
+                copy.variants = rvars
+              end
               resolved_m[cid] = copy
             else
               resolved_m[cid] = entry
