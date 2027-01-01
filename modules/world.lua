@@ -1,6 +1,8 @@
 -- modules/world.lua — Room loader, walk_area polygon checks/clamping, and depth scaling.
 -- Shared single source of truth usable by both ADM runtime and ADMEX authoring tools.
 
+local projection = require("modules.projection")
+
 local M = {}
 
 function M.point_in_polygon(px, py, poly)
@@ -51,6 +53,9 @@ end
 
 function M.depth_scale(y, scale_cfg)
   if not scale_cfg then return 1.0 end
+  if scale_cfg.mode == "camera" or scale_cfg.camera then
+    return projection.scale(y, scale_cfg)
+  end
   local y_far = scale_cfg.y_far or 360
   local y_near = scale_cfg.y_near or 680
   local s_far = scale_cfg.s_far or 0.75
@@ -84,7 +89,56 @@ end
 function M.clamp_to_walkable(px, py, room)
   if not room then return px, py end
   if M.is_walkable(px, py, room) then return px, py end
-  return M.clamp_to_polygon(px, py, room.walk_area)
+  local cx, cy = px, py
+  if room.walk_area and #room.walk_area >= 3 and not M.point_in_polygon(cx, cy, room.walk_area) then
+    cx, cy = M.clamp_to_polygon(cx, cy, room.walk_area)
+  end
+  if M.is_walkable(cx, cy, room) then return cx, cy end
+  -- If inside an obstacle, push out to the nearest walkable point just outside its boundary.
+  if room.obstacles and #room.obstacles > 0 then
+    local inside_ob = false
+    local eps = 1.0
+    local best_x, best_y, best_d2 = nil, nil, math.huge
+    for _, ob in ipairs(room.obstacles) do
+      if point_in_rect(cx, cy, ob) then
+        inside_ob = true
+        local candidates = {
+          { ob.x - eps, cy },
+          { ob.x + ob.w + eps, cy },
+          { cx, ob.y - eps },
+          { cx, ob.y + ob.h + eps },
+        }
+        for _, c in ipairs(candidates) do
+          local ox, oy = c[1], c[2]
+          if M.is_walkable(ox, oy, room) then
+            local d2 = (ox - px) * (ox - px) + (oy - py) * (oy - py)
+            if d2 < best_d2 then
+              best_d2 = d2
+              best_x, best_y = ox, oy
+            end
+          end
+        end
+      end
+    end
+    if not inside_ob then
+      return cx, cy
+    end
+    if best_x then
+      return math.floor(best_x + 0.5), math.floor(best_y + 0.5)
+    end
+    -- Fallback: radial search around clamped point
+    for r = 4, 200, 4 do
+      for a = 0, 15 do
+        local ang = a * (math.pi * 2 / 16)
+        local ox = cx + math.cos(ang) * r
+        local oy = cy + math.sin(ang) * r
+        if M.is_walkable(ox, oy, room) then
+          return math.floor(ox + 0.5), math.floor(oy + 0.5)
+        end
+      end
+    end
+  end
+  return cx, cy
 end
 
 local function cell_key(gx, gy)

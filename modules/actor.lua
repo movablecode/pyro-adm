@@ -23,6 +23,23 @@ local DIRS = {
   front_right = true,
 }
 
+-- 8-way compass order (45 deg steps, screen coords: +x right, +y down=front)
+local DIR_INDEX = {
+  right = 0,
+  front_right = 1,
+  front = 2,
+  front_left = 3,
+  left = 4,
+  back_left = 5,
+  back = 6,
+  back_right = 7,
+}
+
+local STATIONARY_STATES = {
+  idle = true,
+  talk = true,
+}
+
 local CANONICAL_DIRS = {
   front = true,
   front_left = true,
@@ -117,6 +134,66 @@ function M.canonical_dir(dir)
     return src, true
   end
   return d, false
+end
+
+function M.nearest_hub(dir, hubs, last_hub, tie_break)
+  local d = M.normalize_dir(dir) or "front"
+  if type(hubs) ~= "table" or #hubs == 0 then
+    return d
+  end
+  local di = DIR_INDEX[d]
+  if not di then
+    return d
+  end
+
+  local best_dist = 999
+  local tied = {}
+  local tied_set = {}
+  for _, raw_h in ipairs(hubs) do
+    local h = M.normalize_dir(raw_h)
+    local hi = h and DIR_INDEX[h]
+    if hi then
+      local diff = math.abs(di - hi) % 8
+      local dist = math.min(diff, 8 - diff)
+      if dist < best_dist then
+        best_dist = dist
+        tied = { h }
+        tied_set = { [h] = true }
+      elseif dist == best_dist and not tied_set[h] then
+        tied[#tied + 1] = h
+        tied_set[h] = true
+      end
+    end
+  end
+
+  if #tied == 0 then
+    return d
+  end
+  if #tied == 1 then
+    return tied[1]
+  end
+
+  -- Data-driven tie-break rule:
+  --   "first" -> first tied hub in `hubs` order
+  --   table   -> first matching direction in preference list, else tied[1]
+  --   default ("last" / nil) -> keep previous stationary hub if tied, else tied[1]
+  if tie_break == "first" then
+    return tied[1]
+  elseif type(tie_break) == "table" then
+    for _, pref in ipairs(tie_break) do
+      local p = M.normalize_dir(pref)
+      if p and tied_set[p] then
+        return p
+      end
+    end
+    return tied[1]
+  end
+
+  local prev = last_hub and M.normalize_dir(last_hub) or nil
+  if prev and tied_set[prev] then
+    return prev
+  end
+  return tied[1]
 end
 
 --- Snap any 8-dir facing to the nearest half-side (front_left/front_right/back_left/back_right).
@@ -346,11 +423,14 @@ function M.new(def)
     dir = M.normalize_dir(def.dir) or "front",
     state = "idle",         -- idle | walk | talk | idle_bored | idle_signature | transition | oneshot
     speed = def.speed or 240,
+    speed_cm_s = def.speed_cm_s,
     reach = def.reach or 90,
     anchor_x = def.anchor_x or 0.5,
     anchor_y = def.anchor_y or 1.0,
     w = def.w or 80,
     h = def.h or 160,
+    px_per_cm = def.px_per_cm,
+    shadow = def.shadow,
     sprite = def.sprite,    -- static fallback image path
     sprites = def.sprites,  -- optional 8-dir (or legacy 4-dir) static map
     motions = def.motions or {},
@@ -361,12 +441,41 @@ function M.new(def)
     active_motion = nil,
     active_variant_index = nil,
     active_flip_x = false,
+    override_clip = nil,
+    override_flip_x = nil,
+    override_hold_end = false,
+    override_done = false,
+    override_speed = nil,
     anim_time = 0,
     anim_reverse = false,
     frame_index = 1,
+    frame_steps = {},
     color = def.color or 0x3A86FF,
     queue = ActionQueue.new(),
   }
+
+  -- Optional data-driven hub set (no hardcoded default list).
+  if type(def.hubs) == "table" and #def.hubs > 0 then
+    local hubs = {}
+    local hub_set = {}
+    for _, raw_h in ipairs(def.hubs) do
+      local h = M.normalize_dir(raw_h)
+      if h and not hub_set[h] then
+        hubs[#hubs + 1] = h
+        hub_set[h] = true
+      end
+    end
+    if #hubs > 0 then
+      a.hubs = hubs
+      a.hub_set = hub_set
+      a.hub_tie_break = def.hub_tie_break
+      a.last_hub = nil
+    end
+  end
+
+  function a:nearest_hub(dir)
+    return M.nearest_hub(dir or self.dir, self.hubs, self.last_hub, self.hub_tie_break)
+  end
 
   local function lookup_motion(st, d)
     local v3 = M.v03_clip_id(st, d)
@@ -456,6 +565,12 @@ function M.new(def)
   end
 
   function a:resolve_motion(state, dir, repick)
+    if self.override_clip and self.motions[self.override_clip] then
+      local om = self.motions[self.override_clip]
+      local ofx = self.override_flip_x
+      if ofx == nil then ofx = (om.flip_x == true) end
+      return self.override_clip, om, ofx, nil
+    end
     local st = state or self.state
     local d = M.normalize_dir(dir) or self.dir
     local key, entry, base_fx = resolve_raw(st, d)
@@ -469,6 +584,36 @@ function M.new(def)
     return key, entry, base_fx, nil
   end
 
+  function a:set_override(clip_id, flip_x, start_frame, hold_end)
+    local m = clip_id and self.motions and self.motions[clip_id]
+    if not m then return false end
+    local frames = math.max(1, m.frames or 1)
+    local fps = math.max(1, m.fps or 12)
+    local sf = math.floor(tonumber(start_frame) or 1)
+    if sf < 1 then sf = 1 elseif sf > frames then sf = frames end
+    self.override_clip = clip_id
+    self.override_flip_x = (flip_x == true)
+    self.override_hold_end = (hold_end == true)
+    self.override_done = false
+    self.active_clip = clip_id
+    self.active_clip_key = clip_id
+    self.active_motion = m
+    self.active_variant_index = nil
+    self.active_flip_x = (flip_x == true)
+    self.frame_index = sf
+    self.anim_time = (sf - 1) / fps
+    self.anim_reverse = false
+    self.frame_steps = {}
+    return true
+  end
+
+  function a:clear_override()
+    self.override_clip = nil
+    self.override_flip_x = nil
+    self.override_hold_end = false
+    self.override_done = false
+  end
+
   --- Update only facing direction toward target (or freelook) without altering action state.
   function a:face_target(target, opts)
     local new_dir = M.pick_facing_dir(self, target, opts)
@@ -476,24 +621,49 @@ function M.new(def)
     return new_dir
   end
 
-  function a:set_state(state, dir, opts)
-    opts = opts or {}
+  -- 3rd parameter accepts either v0.3 opts table ({ repick = bool, start_frame = num })
+  -- or V's numeric start_frame directly.
+  function a:set_state(state, dir, opts_or_start_frame)
+    local opts
+    local start_frame
+    if type(opts_or_start_frame) == "table" then
+      opts = opts_or_start_frame
+      start_frame = opts.start_frame
+    elseif type(opts_or_start_frame) == "number" then
+      opts = {}
+      start_frame = opts_or_start_frame
+    else
+      opts = {}
+    end
     local new_state = state or self.state
     local norm_dir = dir and M.normalize_dir(dir) or nil
     local new_dir = norm_dir or self.dir
+    if self.hubs and STATIONARY_STATES[new_state] then
+      new_dir = self:nearest_hub(new_dir)
+      self.last_hub = new_dir
+    end
     local changed = (new_state ~= self.state) or (new_dir ~= self.dir) or (opts.repick == true)
     self.state = new_state
     self.dir = new_dir
-    if changed or not self.active_clip then
+    if changed or not self.active_clip or start_frame ~= nil then
+      self.override_clip = nil
+      self.override_flip_x = nil
+      self.override_hold_end = false
+      self.override_done = false
       local cid, concrete, fx, vidx = self:resolve_motion(self.state, self.dir, true)
       self.active_clip = cid
       self.active_clip_key = cid
       self.active_motion = concrete
       self.active_variant_index = vidx
       self.active_flip_x = fx
-      self.anim_time = 0
+      local frames = math.max(1, (concrete and concrete.frames) or 1)
+      local fps = math.max(1, (concrete and concrete.fps) or 12)
+      local sf = math.floor(tonumber(start_frame) or 1)
+      if sf < 1 then sf = 1 elseif sf > frames then sf = frames end
+      self.frame_index = sf
+      self.anim_time = (sf - 1) / fps
       self.anim_reverse = false
-      self.frame_index = 1
+      self.frame_steps = {}
     end
   end
 
@@ -501,15 +671,18 @@ function M.new(def)
     local cid, m, fx = self:resolve_motion(self.state, self.dir, false)
     self.active_clip = cid
     self.active_flip_x = fx
+    self.frame_steps = {}
     local frames = math.max(1, m.frames or 1)
     local fps = math.max(1, m.fps or 12)
+    local speed_scale = self.override_speed or m.speed_scale or 1.0
     if frames == 1 then
       self.frame_index = 1
       self.anim_reverse = false
       return
     end
-    self.anim_time = self.anim_time + dt
-    local raw_idx = math.floor(self.anim_time * fps)
+    local prev_raw = math.floor(self.anim_time * fps + 0.5)
+    self.anim_time = self.anim_time + dt * speed_scale
+    local raw_idx = math.floor(self.anim_time * fps + 0.5)
     local use_rewind = (m.rewind == true) or (m.pingpong == true)
 
     if use_rewind then
@@ -542,8 +715,23 @@ function M.new(def)
 
     self.anim_reverse = false
     if m.loop ~= false then
+      if raw_idx > prev_raw then
+        local steps = self.frame_steps
+        for r = prev_raw + 1, raw_idx do
+          steps[#steps + 1] = (r % frames) + 1
+        end
+      end
       self.frame_index = (raw_idx % frames) + 1
-    elseif raw_idx >= frames then
+    elseif self.anim_time * fps >= frames then
+      if self.override_clip and self.override_hold_end then
+        local steps = self.frame_steps
+        for r = prev_raw + 1, frames - 1 do
+          steps[#steps + 1] = r + 1
+        end
+        self.frame_index = frames
+        self.override_done = true
+        return
+      end
       -- FLF linkage: transition to m.link_to / m.next when non-loop clip finishes
       local next_cid = m.link_to or m.next
       if next_cid and self.motions[next_cid] then
@@ -556,16 +744,37 @@ function M.new(def)
       self.frame_index = frames
       self:set_state("idle", self.dir)
     else
-      self.frame_index = raw_idx + 1
+      local clamped_idx = math.min(frames - 1, raw_idx)
+      if clamped_idx > prev_raw then
+        local steps = self.frame_steps
+        for r = prev_raw + 1, clamped_idx do
+          steps[#steps + 1] = r + 1
+        end
+      end
+      self.frame_index = clamped_idx + 1
     end
   end
 
-  function a:bounds(scale)
+  function a:bounds(scale, motion, flip_x)
     scale = scale or 1.0
-    local sw = self.w * scale
-    local sh = self.h * scale
-    local left = self.x - sw * self.anchor_x
-    local top = self.y - sh * self.anchor_y
+    local m = motion
+    local fx = flip_x
+    if m == nil then
+      _, m, fx = self:resolve_motion(self.state, self.dir)
+    elseif fx == nil then
+      fx = self.active_flip_x
+    end
+    local bw = (m and m.w) or self.w
+    local bh = (m and m.h) or self.h
+    local ax = (m and m.anchor_x) or self.anchor_x
+    local ay = (m and m.anchor_y) or self.anchor_y
+    if fx then
+      ax = 1.0 - ax
+    end
+    local sw = bw * scale
+    local sh = bh * scale
+    local left = self.x - sw * ax
+    local top = self.y - sh * ay
     return left, top, sw, sh
   end
 
