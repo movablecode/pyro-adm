@@ -10,11 +10,13 @@ local M = {}
 local PLANE_ORDER = { "world", "hud", "system" }
 local SYSTEM_MODES = { "off", "simple", "detail" }
 
+local function layer_cmp(a, b)
+  if a.z ~= b.z then return a.z < b.z end
+  return a._seq < b._seq
+end
+
 local function sort_layers(list)
-  table.sort(list, function(a, b)
-    if a.z ~= b.z then return a.z < b.z end
-    return a._seq < b._seq
-  end)
+  table.sort(list, layer_cmp)
   return list
 end
 
@@ -22,6 +24,7 @@ function M.new(opts)
   opts = opts or {}
   local reg = {
     _by_id = {},
+    _sorted_cache = {},
     _seq = 0,
     system_mode = opts.system_mode or "off", -- "off" | "simple" | "detail"
     notice = nil, -- { text, timer }
@@ -76,12 +79,20 @@ function M.new(opts)
       _seq = seq,
     }
     self._by_id[def.id] = entry
+    self._sorted_cache[plane] = nil
+    self._sorted_cache[""] = nil
+    if existing and existing.plane ~= plane then
+      self._sorted_cache[existing.plane] = nil
+    end
     return true, entry
   end
 
   function reg:unregister(id)
-    if not id or not self._by_id[id] then return false end
+    local existing = id and self._by_id[id]
+    if not existing then return false end
     self._by_id[id] = nil
+    self._sorted_cache[existing.plane] = nil
+    self._sorted_cache[""] = nil
     return true
   end
 
@@ -97,13 +108,18 @@ function M.new(opts)
   end
 
   function reg:list(plane)
+    local key = plane or ""
+    local cached = self._sorted_cache[key]
+    if cached then return cached end
     local out = {}
     for _, entry in pairs(self._by_id) do
       if plane == nil or entry.plane == plane then
         out[#out + 1] = entry
       end
     end
-    return sort_layers(out)
+    sort_layers(out)
+    self._sorted_cache[key] = out
+    return out
   end
 
   function reg:list_draw_order()

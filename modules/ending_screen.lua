@@ -113,6 +113,13 @@ function M.new()
     self.button_rects = {}
   end
 
+  function self:reset(inst)
+    self:close(inst)
+    self.def = nil
+    self.selected_idx = 1
+    self.last_action = nil
+  end
+
   function self:trigger_button(idx, inst)
     local buttons = (self.def and self.def.buttons) or {}
     local btn = buttons[idx]
@@ -190,29 +197,22 @@ function M.new()
     if not self.active or not g then return end
     w = w or 1280
     h = h or 720
-    local theme = (inst and type(inst.get_theme) == "function") and inst:get_theme() or theme_mod.DEFAULT
+    local theme = (inst and type(inst.get_theme) == "function") and inst:get_theme() or theme_mod.default()
     local panel, rects = compute_layout(w, h)
     self.button_rects = rects
 
-    local panel_bg = theme_mod.with_alpha(theme.panel or theme_mod.DEFAULT.panel, 0.94)
-    local panel_alt = theme_mod.mix_hex(theme.panel or theme_mod.DEFAULT.panel, theme.primary or theme_mod.DEFAULT.primary, 0.16)
-    local accent = theme.primary or theme_mod.DEFAULT.primary
-    local text_col = theme.text or theme_mod.DEFAULT.text
-    local dim_col = theme.name or theme_mod.DEFAULT.name
-    local active_fg = theme.panel or theme_mod.DEFAULT.panel
-
     -- Dim backdrop
-    g.fill(0, 0, w, h, theme_mod.with_alpha(theme.panel or theme_mod.DEFAULT.panel, 0.88))
+    g.fill(0, 0, w, h, "#08080EE0")
 
     -- Panel background + border
-    g.fill(panel.x, panel.y, panel.w, panel.h, panel_bg)
-    g.rect(panel.x, panel.y, panel.w, panel.h, accent)
-    g.fill(panel.x + 2, panel.y + 2, panel.w - 4, 3, accent)
+    g.fill(panel.x, panel.y, panel.w, panel.h, theme.panel_bg or "#15161CF0")
+    g.rect(panel.x, panel.y, panel.w, panel.h, theme.accent or "#D4B483")
+    g.fill(panel.x + 2, panel.y + 2, panel.w - 4, 3, theme.accent or "#D4B483")
 
     local cx = panel.x + panel.w * 0.5
-    draw_text_centered(g, cx, panel.y + 42, self.def.title or "", text_col, 4)
+    draw_text_centered(g, cx, panel.y + 42, self.def.title or "", theme.text or "#F4EEDB", 4)
     if self.def.subtitle and self.def.subtitle ~= "" then
-      draw_text_centered(g, cx, panel.y + 108, self.def.subtitle, dim_col, 2)
+      draw_text_centered(g, cx, panel.y + 108, self.def.subtitle, theme.dim or "#B8B2A6", 2)
     end
 
     local buttons = self.def.buttons or {}
@@ -220,10 +220,10 @@ function M.new()
       local r = rects[i]
       if r then
         local active = (self.hovered_idx == i) or (self.selected_idx == i)
-        local bg = active and accent or panel_alt
-        local fg = active and active_fg or text_col
+        local bg = active and (theme.accent or "#D4B483") or (theme.panel_alt or "#242630")
+        local fg = active and "#141418" or (theme.text or "#F4EEDB")
         g.fill(r.x, r.y, r.w, r.h, bg)
-        g.rect(r.x, r.y, r.w, r.h, accent)
+        g.rect(r.x, r.y, r.w, r.h, theme.accent or "#D4B483")
         draw_text_centered(g, r.x + r.w * 0.5, r.y + 13, btn.label or btn.id or "", fg, 2)
       end
     end

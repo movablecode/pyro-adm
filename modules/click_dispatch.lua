@@ -69,22 +69,10 @@ local function wall_clock_str()
 end
 
 function M.resolve_refusal_log_path(inst)
-  if inst and inst.click_refusal_log_path == false then
-    return nil
-  end
   if inst and type(inst.click_refusal_log_path) == "string" and inst.click_refusal_log_path ~= "" then
     return inst.click_refusal_log_path
   end
-  if not (pyro and pyro.game) then
-    return nil
-  end
-  if inst and type(inst.settings_path) == "string" and inst.settings_path ~= "" then
-    local dir = inst.settings_path:match("^(.*)[/\\][^/\\]+$")
-    if dir and dir ~= "" then
-      return dir .. "/click_refusals.log"
-    end
-  end
-  return "click_refusals.log"
+  return nil
 end
 
 function M.log_click_refusal(inst, reason, x, y, extra)
@@ -1102,7 +1090,7 @@ function M.attach(inst, cfg)
         is_double_click = true
       end
     end
-    if is_double_click and prev_click.had_walk then
+    if is_double_click and prev_click.had_walk and has_walk_in_queue(player) then
       local factor = get_fast_walk_factor()
       local upgraded = upgrade_walk_sequence(player, factor)
       self._last_world_click = nil
@@ -1457,8 +1445,13 @@ function M.attach(inst, cfg)
 
     -- 8. Floor click walk (cancel mouth immediately so walk responds right away + click ring)
     player.queue:cancel_category("mouth", self)
-    local cx, cy = world.clamp_to_walkable(x, y, self.room)
-    self.click_mark = { x = cx, y = cy, t = 0 }
+    local fps = world.collect_actor_footprints(self.actors, player, self.room)
+    local cx, cy = world.nearest_reachable(player.x, player.y, x, y, self.room, self.room.cell_size, fps)
+    local from_hub = dir_to_hub(player.dir, "front_left")
+    local plan = actions.plan_walk(player, cx, cy, self.room, from_hub, self.actors)
+    local mark_x = (plan and plan.final and plan.final.x) or cx
+    local mark_y = (plan and plan.final and plan.final.y) or cy
+    self.click_mark = { x = mark_x, y = mark_y, t = 0 }
     player.speed_cm_s = self.walk_speed_cm_s
 
     local active_door_act = get_active_door_action(player)
@@ -1474,14 +1467,13 @@ function M.attach(inst, cfg)
       return true, "walk_after_door"
     end
 
+    local first_dir = (plan and not plan.empty and not plan.arrived) and plan.first_dir or nil
     local active_turn = self.enable_click_turns and get_active_turn(player) or nil
     if active_turn then
       player.queue:cancel_category("body", self)
-      local from_hub = dir_to_hub(player.dir, "front_left")
-      local target_dir = plan_first_walk_dir(self, player, cx, cy, from_hub)
       local seq = {}
-      if target_dir then
-        local turn_steps, target_hub = pick_turn_steps(from_hub, target_dir)
+      if first_dir then
+        local turn_steps, target_hub = pick_turn_steps(from_hub, first_dir)
         if target_hub ~= from_hub then
           append_turn_actions(seq, player, turn_steps)
         end
@@ -1495,14 +1487,10 @@ function M.attach(inst, cfg)
     end
 
     local seq = {}
-    if self.enable_click_turns then
-      local from_hub = dir_to_hub(player.dir, "front_left")
-      local target_dir = plan_first_walk_dir(self, player, cx, cy, from_hub)
-      if target_dir then
-        local turn_steps, target_hub = pick_turn_steps(from_hub, target_dir)
-        if target_hub ~= from_hub then
-          append_turn_actions(seq, player, turn_steps)
-        end
+    if self.enable_click_turns and first_dir then
+      local turn_steps, target_hub = pick_turn_steps(from_hub, first_dir)
+      if target_hub ~= from_hub then
+        append_turn_actions(seq, player, turn_steps)
       end
     end
     seq[#seq + 1] = actions.walk(player, cx, cy)

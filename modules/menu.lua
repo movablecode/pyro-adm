@@ -200,10 +200,6 @@ function M.new(opts)
     return 16 * sc
   end
 
-  local function effective_btn_h()
-    return math.max(menu.btn_h, line_h() + 12)
-  end
-
   local function effective_row_h()
     return math.max(menu.panel_row_h, line_h() + 10)
   end

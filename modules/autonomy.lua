@@ -217,6 +217,7 @@ local function build_actor_idle_pools(actor)
       bored = pick_tier("bored"),
       very_bored = pick_tier("very_bored"),
       signature = pick_tier("signature"),
+      sigh = pick_tier("sigh"),
     }
   end
   local plain_front = keep({ "M_IDLE_FRONT_LEFT", "M_IDLE_FRONT_LEFT_2", "M_IDLE_PLAIN_BREATHE", "M_IDLE_PLAIN_SHIFT", "M_IDLE_PLAIN_GLANCE", "M_IDLE_PLAIN_SMILE" })
@@ -232,6 +233,7 @@ local function build_actor_idle_pools(actor)
     bored = { front = bored_front, back = bored_back },
     very_bored = { front = very_bored_front, back = bored_back },
     signature = { front = signature_front, back = {} },
+    sigh = { front = {}, back = {} },
   }
 end
 
@@ -574,6 +576,18 @@ function M.new(inst, opts)
         actor:set_state("idle", actor.dir)
       end
     end
+  end
+
+  --- Full reset for new game / restart (clears timers, cooldowns, bags, events, and per-actor state).
+  function mgr:reset_all()
+    mgr.clock = 0
+    mgr.room_id = nil
+    mgr.last_object_visit = {}
+    mgr.last_room_line_t = nil
+    mgr.line_bags = {}
+    mgr.states = {}
+    mgr.ambient_lines = {}
+    mgr.events = {}
   end
 
   --- Default random walkable point picker for idle_roam (used when no custom picker is passed).

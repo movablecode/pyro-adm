@@ -48,6 +48,19 @@ local doors_mod = require("modules.doors")
 local talk_mouth_mod = require("modules.talk_mouth")
 local dialog_chain_mod = require("modules.dialog_chain")
 local game_settings_mod = require("modules.game_settings")
+local text_db_mod = require("modules.text_db")
+local game_loader_mod = require("modules.game_loader")
+local json_mod = require("modules.json")
+local motion_mod = require("modules.motion")
+local scene_builder_mod = require("modules.scene_builder")
+local assets_mod = require("modules.assets")
+local behavior_mod = require("modules.behavior")
+local input_mod = require("modules.input")
+local room_builder_mod = require("modules.room_builder")
+local scene_setup_mod = require("modules.scene_setup")
+local events_mod = require("modules.events")
+local boot_mod = require("modules.boot")
+local runtime_mod = require("modules.runtime")
 
 local M = {
   VERSION = "0.5.0",
@@ -87,6 +100,19 @@ local M = {
     talk_mouth = talk_mouth_mod,
     dialog_chain = dialog_chain_mod,
     game_settings = game_settings_mod,
+    text_db = text_db_mod,
+    game_loader = game_loader_mod,
+    json = json_mod,
+    motion = motion_mod,
+    scene_builder = scene_builder_mod,
+    assets = assets_mod,
+    behavior = behavior_mod,
+    input = input_mod,
+    room_builder = room_builder_mod,
+    scene_setup = scene_setup_mod,
+    events = events_mod,
+    boot = boot_mod,
+    runtime = runtime_mod,
   },
 }
 
@@ -133,6 +159,7 @@ function M.new(opts)
     _exit_blocked_count = {},
     verb = "WALK",
     dialog = nil,
+    dialog_auto_advance = (opts.dialog_auto_advance ~= false),
     presenter = {},       -- DEPRECATED compat callbacks: { say, clear_say, choice, cursor, inventory, sound }
     presenter_draw = nil, -- DEPRECATED compat draw hook; ADM built-in styles are the standard
     _warned_presenter = false,
@@ -475,15 +502,15 @@ function M.new(opts)
 
   --- Declarative script helpers (documented for ADM scripts):
   ---
-  ---   halt   = "npc_a"
-  ---   halt   = { who = "npc_a", clear = true, force = false, by = "script" }
-  ---   halts  = { "npc_a", { who = "hero", clear = true } }
+  ---   halt   = "<actor_id>"
+  ---   halt   = { who = "<actor_id>", clear = true, force = false, by = "script" }
+  ---   halts  = { "<actor_id>", { who = "<player_id>", clear = true } }
   ---
-  ---   lock   = { who = "npc_a", owner = "cutscene_1", pop = true, push = true }
+  ---   lock   = { who = "<actor_id>", owner = "cutscene_1", pop = true, push = true }
   ---   lock   = { who = "*", owner = "ending", pop = true, push = true }
-  ---   locks  = { { who = "npc_a", owner = "s1" }, { who = "hero", owner = "s1" } }
+  ---   locks  = { { who = "<actor_id>", owner = "s1" }, { who = "<player_id>", owner = "s1" } }
   ---
-  ---   unlock = { who = "npc_a", owner = "cutscene_1", pop = true, push = true }
+  ---   unlock = { who = "<actor_id>", owner = "cutscene_1", pop = true, push = true }
   ---   unlock = { who = "*", owner = "ending" }
   ---
   --- Notes:
@@ -1127,6 +1154,11 @@ function M.new(opts)
     self.pack_dir = data.base_dir
     self.pack = pack
     self.player_id = pack.player_id or "player"
+    if pack.dialog_auto_advance ~= nil then
+      self.dialog_auto_advance = (pack.dialog_auto_advance ~= false)
+    elseif data.dialog_auto_advance ~= nil then
+      self.dialog_auto_advance = (data.dialog_auto_advance ~= false)
+    end
 
     local rooms_def = data.rooms or {}
     self.rooms = {}
@@ -1293,16 +1325,31 @@ function M.new(opts)
     return merged
   end
 
-  --- Reset the world-level character registry from rooms' initial `spawns` (new game / restart).
-  function inst:reset_world_state(start_room_id)
-    if not self.world_state then return false end
-    local sr = start_room_id or (self.pack and self.pack.start_room) or (self.room and self.room.id)
-    return self.world_state:init_from_rooms(self.rooms, self.actor_defs, sr, self.player_id, true)
+  --- Unified reset-owner registry: every stateful ADM/game module registers here so
+  --- restart_game() resets the entire world back to a freshly started state.
+  inst._reset_owners = {}
+  inst._reset_owner_index = {}
+
+  function inst:register_reset_owner(name, fn)
+    if type(name) ~= "string" or name == "" or type(fn) ~= "function" then return false end
+    local idx = self._reset_owner_index[name]
+    if idx then
+      self._reset_owners[idx].reset = fn
+    else
+      idx = #self._reset_owners + 1
+      self._reset_owners[idx] = { name = name, reset = fn }
+      self._reset_owner_index[name] = idx
+    end
+    return true
   end
 
-  --- Unified new-game / restart reset (zero game-specific IDs; game supplies start_room_id, start_pos, start_dir).
-  function inst:restart_game(restart_opts)
-    restart_opts = restart_opts or {}
+  function inst:run_reset_owners(opts)
+    for _, entry in ipairs(self._reset_owners) do
+      entry.reset(self, opts)
+    end
+  end
+
+  inst:register_reset_owner("dialog", function(self)
     if self.dialog and type(self.dialog.cancel) == "function" then
       self.dialog:cancel({ clear_npc = true, clear_mouths = true })
     else
@@ -1315,73 +1362,189 @@ function M.new(opts)
     end
     if self.dialog then
       self.dialog.history = {}
+      self.dialog.active = false
+      self.dialog.steps = nil
+      self.dialog.index = 0
+      self.dialog.current_line = nil
+      self.dialog.active_choices = nil
+      self.dialog.hovered_choice = nil
+      self.dialog.choice_callback = nil
+      self.dialog.choice_anchor = nil
+      self.dialog.elapsed = 0
+      self.dialog.on_done = nil
+      self.dialog._keep_hold_on_finish = false
+      self.dialog._session_token = nil
     end
-    if self.intro_card and type(self.intro_card.cancel) == "function" then
-      self.intro_card:cancel()
+  end)
+
+  inst:register_reset_owner("intro_card", function(self)
+    if self.intro_card then
+      if type(self.intro_card.cancel) == "function" then
+        self.intro_card:cancel()
+      end
+      self.intro_card.active = false
+      self.intro_card.current_id = nil
+      self.intro_card.current = nil
+      self.intro_card.t = 0
+      self.intro_card.review = false
+      self.intro_card.on_done = nil
+      self.intro_card.last_skipped = false
     end
+  end)
+
+  inst:register_reset_owner("cutscene", function(self)
     if self.cutscene and type(self.cutscene.cancel) == "function" then
       self.cutscene:cancel()
     end
+  end)
+
+  inst:register_reset_owner("menu", function(self)
     if self.menu and type(self.menu.is_open) == "function" and self.menu:is_open() and type(self.menu.close) == "function" then
       self.menu:close()
     end
+  end)
+
+  inst:register_reset_owner("inventory_drawer", function(self)
     if self.inventory_drawer and type(self.inventory_drawer.reset_ui) == "function" then
       self.inventory_drawer:reset_ui()
     end
-    if self.dock and type(self.dock.close_all) == "function" then
-      self.dock:close_all()
+  end)
+
+  inst:register_reset_owner("dock", function(self)
+    if self.dock then
+      if type(self.dock.reset_ui) == "function" then
+        self.dock:reset_ui()
+      elseif type(self.dock.close_all) == "function" then
+        self.dock:close_all()
+      end
     end
-    if self.ending_screen and type(self.ending_screen.close) == "function" then
-      self.ending_screen:close(self)
+  end)
+
+  inst:register_reset_owner("ending_screen", function(self)
+    if self.ending_screen then
+      if type(self.ending_screen.reset) == "function" then
+        self.ending_screen:reset(self)
+      elseif type(self.ending_screen.close) == "function" then
+        self.ending_screen:close(self)
+      end
     end
+  end)
+
+  inst:register_reset_owner("modal_play", function(self)
     if self.modal_play then
-      if type(self.modal_play.is_open) == "function" and self.modal_play:is_open() and type(self.modal_play.close) == "function" then
-        self.modal_play:close("restart", self)
-      end
-      if type(self.modal_play.import_state) == "function" then
-        self.modal_play:import_state({})
+      if type(self.modal_play.reset) == "function" then
+        self.modal_play:reset(self)
+      else
+        if type(self.modal_play.is_open) == "function" and self.modal_play:is_open() and type(self.modal_play.close) == "function" then
+          self.modal_play:close("restart", self)
+        end
+        if type(self.modal_play.import_state) == "function" then
+          self.modal_play:import_state({})
+        end
       end
     end
+  end)
+
+  inst:register_reset_owner("expression_cut", function(self)
     if self.expression_cut and type(self.expression_cut.reset) == "function" then
       self.expression_cut:reset()
     end
     self._expression_cut_log = {}
+  end)
+
+  inst:register_reset_owner("autonomy", function(self)
+    if self.autonomy and type(self.autonomy.reset_all) == "function" then
+      self.autonomy:reset_all()
+    end
+  end)
+
+  inst:register_reset_owner("loop", function(self)
+    if self.loop then
+      if type(self.loop.clear_room_timers) == "function" then
+        self.loop:clear_room_timers()
+      end
+      if type(self.loop.reset_clock) == "function" then
+        self.loop:reset_clock()
+      end
+      if type(self.loop.set_transitioning) == "function" then
+        self.loop:set_transitioning(false)
+      end
+    end
+  end)
+
+  inst:register_reset_owner("core_state", function(self)
     self.flags = {}
     self.inventory = {}
     self._exit_blocked_count = {}
     self.hotspot_looks = {}
     self.door_uses = {}
     self.door_log = {}
+    if type(self.door_frames) == "table" then
+      for did in pairs(self.door_frames) do
+        self.door_frames[did] = 0
+      end
+    end
     self.pending_clicks = {}
     self.pending_interact = nil
     self.active_talk_npc = nil
     self.active_door = nil
+    self._pending_talk_turn = nil
+    self.talk_last_clip = {}
+    self.talk_log = {}
     self.hovered_choice = nil
     self.hover_label = nil
     self.hover_label_timer = 0
+    self.hover_pos = nil
+    self.hover_inside = false
+    self._last_cursor_key = nil
+    self.click_mark = nil
+    self._last_world_click = nil
     self.idle_input_timer = 0
+    self.game_uptime_s = 0
     self.no_input_timer_s = 0
+    self.rare_idle_cooldown_s = 0
+    self.rare_idle_play_count = 0
+    self.rare_idle_interrupt_count = 0
+    self.rare_idle_skip_count = 0
+    self.rare_idle_log = {}
+    self.last_roam_action = nil
+    self.last_roam_clip = nil
+    self._roam_history = {}
     self.transition = nil
     self.fade_alpha = 0
     self._active_act_blocking = false
     self._active_act_action = nil
     if self.release_all_locks then self:release_all_locks() end
+    -- Clear active room and live actors BEFORE reset_world_state/start_room so
+    -- start_room() never syncs stale actors from the previous run back into world_state.
+    self.actors = {}
+    self.room = nil
+  end)
+
+  --- Reset the world-level character registry from rooms' initial `spawns` (new game / restart).
+  function inst:reset_world_state(start_room_id)
+    if not self.world_state then return false end
+    local sr = start_room_id or (self.pack and self.pack.start_room) or (self.room and self.room.id)
+    return self.world_state:init_from_rooms(self.rooms, self.actor_defs, sr, self.player_id, true)
+  end
+
+  --- Unified new-game / restart reset (zero game-specific IDs; game supplies start_room_id, start_pos, start_dir).
+  function inst:restart_game(restart_opts)
+    restart_opts = restart_opts or {}
     local start_room_id = restart_opts.room_id or self.start_room_id
       or (self.pack and self.pack.start_room)
       or (self.place and self.place.id)
       or (self.room and self.room.id)
     local start_pos = restart_opts.entry or restart_opts.start_pos or self.start_pos
     local start_dir = restart_opts.entry_dir or restart_opts.start_dir or self.start_dir
+    self:run_reset_owners(restart_opts)
     if self.reset_world_state and start_room_id then
       self:reset_world_state(start_room_id)
     end
     if start_room_id then
-      local room_opts = nil
-      if start_pos or start_dir then
-        room_opts = {}
-        if start_pos then room_opts.entry = { x = start_pos.x, y = start_pos.y } end
-        if start_dir then room_opts.entry_dir = start_dir end
-      end
+      local room_opts = { skip_sync = true }
+      if start_pos then room_opts.entry = { x = start_pos.x, y = start_pos.y } end
+      if start_dir then room_opts.entry_dir = start_dir end
       self:start_room(start_room_id, room_opts)
     end
     if self.run_puzzle_on_enter and start_room_id then
@@ -1614,6 +1777,7 @@ function M.new(opts)
     self.loop:clear_room_timers()
     self.pending_clicks = {}
     self.click_mark = nil
+    self._last_world_click = nil
     self.pending_interact = nil
     self.hover_label = nil
     self.hover_label_timer = 0
@@ -1638,7 +1802,7 @@ function M.new(opts)
       end
     end
     -- Persist live actor state back to world registry before leaving previous room.
-    if self.world_state then
+    if self.world_state and not room_opts.skip_sync then
       if not self.world_state.initialized then
         self.world_state:init_from_rooms(self.rooms, self.actor_defs, (self.pack and self.pack.start_room) or room.id, self.player_id, true)
       elseif self.room then
@@ -1793,6 +1957,7 @@ function M.new(opts)
     self.loop:set_transitioning(true)
     self.pending_clicks = {}
     self.click_mark = nil
+    self._last_world_click = nil
     self.pending_interact = nil
     self.hover_label = nil
     self.hover_label_timer = 0
@@ -2087,7 +2252,8 @@ function M.new(opts)
           return self:trigger_exit(ex)
         end
       end
-      local cx, cy = world.clamp_to_polygon(x, y, self.room.walk_area)
+      local fps = world.collect_actor_footprints(self.actors, player, self.room)
+      local cx, cy = world.nearest_reachable(player.x, player.y, x, y, self.room, self.room.cell_size, fps)
       local ok, err = player.queue:replace_category("body", { actions.walk(player, cx, cy) }, self)
       if ok == false and err == "push_locked" then
         return false, "push_locked"
@@ -2330,8 +2496,8 @@ function M.new(opts)
     end
   end
 
-  function inst:capture_snapshot()
-    return renderer_mod.capture_snapshot(self)
+  function inst:capture_snapshot(reuse)
+    return renderer_mod.capture_snapshot(self, reuse)
   end
 
   function inst:set_draw_cap(cap)
@@ -2364,7 +2530,12 @@ function M.new(opts)
   end
 
   function inst:draw_tick()
-    local snap = self:capture_snapshot()
+    local snap = self._frame_snap
+    if not snap then
+      snap = {}
+      self._frame_snap = snap
+    end
+    self:capture_snapshot(snap)
     self.renderer:draw_snapshot(snap, self)
     return snap
   end
@@ -2564,20 +2735,24 @@ function M.new(opts)
     end
 
     local clock = game_opts.clock or os.clock
-    local tick_log_path = game_opts.tick_log_path
+    local tick_log_path = (type(game_opts.tick_log_path) == "string" and game_opts.tick_log_path ~= "") and game_opts.tick_log_path or nil
     local log_every = game_opts.tick_log_every or 300
 
     -- World clock starts on the FIRST screen turn (never during window open / asset loading).
     self._last_world_time = nil
     self._world_clock_reset = false
     local last_frame_time = nil
-    local frame_intervals = {}
+    local frame_intervals = tick_log_path and {} or nil
     local frame_count = 0
     local zero_tick_frames = 0
     local multi_tick_frames = 0
+    local win_ms_sum = 0
+    local win_ms_n = 0
+    local win_ms_max = 0
     local stall_threshold_ms = game_opts.stall_threshold_ms or 25
     local gap_threshold_ms = game_opts.gap_threshold_ms or 40
-    local stall_log_path = game_opts.stall_log_path or (tick_log_path and tick_log_path:gsub("ticks_", "stalls_"))
+    local stall_log_path = (type(game_opts.stall_log_path) == "string" and game_opts.stall_log_path ~= "") and game_opts.stall_log_path or nil
+    local diag_on = (tick_log_path ~= nil) or (stall_log_path ~= nil)
 
     self._draw_stats = self._draw_stats or { fps = 0, frames = 0, accum = 0 }
     local draw_stats = self._draw_stats
@@ -2589,7 +2764,6 @@ function M.new(opts)
 
     local function flush_tick_log()
       if not tick_log_path then
-        frame_intervals = {}
         zero_tick_frames = 0
         multi_tick_frames = 0
         return
@@ -2602,6 +2776,9 @@ function M.new(opts)
       frame_intervals = {}
       zero_tick_frames = 0
       multi_tick_frames = 0
+      win_ms_sum = 0
+      win_ms_n = 0
+      win_ms_max = 0
       local f = io.open(tick_log_path, "a")
       if f then
         f:write(line)
@@ -2618,17 +2795,33 @@ function M.new(opts)
       backend = game_opts.backend or "gpu",
       on_frame = function(_dt)
         local now = clock()
-        local gap_out = self._probe_end and (now - self._probe_end) * 1000 or 0
+        local gap_out = (stall_log_path and self._probe_end) and (now - self._probe_end) * 1000 or 0
+        local show_sys = self.layers and self.layers.system_mode ~= "off"
         if last_frame_time ~= nil then
           local f_dt = now - last_frame_time
           if f_dt < 0 then f_dt = 0 end
-          frame_intervals[#frame_intervals + 1] = f_dt * 1000
+          if diag_on or show_sys then
+            local f_ms = f_dt * 1000
+            if frame_intervals then
+              frame_intervals[#frame_intervals + 1] = f_ms
+            end
+            win_ms_sum = win_ms_sum + f_ms
+            win_ms_n = win_ms_n + 1
+            if f_ms > win_ms_max then win_ms_max = f_ms end
+          end
           draw_stats.frames = draw_stats.frames + 1
           draw_stats.accum = draw_stats.accum + f_dt
           if draw_stats.accum >= 0.5 then
             draw_stats.fps = draw_stats.frames / draw_stats.accum
             draw_stats.frames = 0
             draw_stats.accum = 0
+            if show_sys and win_ms_n > 0 then
+              draw_stats.avg_ms = win_ms_sum / win_ms_n
+              draw_stats.max_ms = win_ms_max
+              win_ms_sum = 0
+              win_ms_n = 0
+              win_ms_max = 0
+            end
           end
         end
         last_frame_time = now
@@ -2652,29 +2845,24 @@ function M.new(opts)
         else
           self:world_tick(elapsed)
         end
-        local after_world = clock()
+        local after_world = stall_log_path and clock() or nil
 
-        local lt = (self.loop and self.loop.last_ticks) or 0
-        if lt == 0 then
-          zero_tick_frames = zero_tick_frames + 1
-        elseif lt >= 2 then
-          multi_tick_frames = multi_tick_frames + 1
-        end
-        if draw_stats then
+        if diag_on or show_sys then
+          local lt = (self.loop and self.loop.last_ticks) or 0
+          if lt == 0 then
+            zero_tick_frames = zero_tick_frames + 1
+          elseif lt >= 2 then
+            multi_tick_frames = multi_tick_frames + 1
+          end
           draw_stats.ticks_0 = zero_tick_frames
           draw_stats.ticks_2plus = multi_tick_frames
-          if #frame_intervals > 0 then
-            local sum, mx = 0, 0
-            for _, v in ipairs(frame_intervals) do
-              sum = sum + v
-              if v > mx then mx = v end
-            end
-            draw_stats.avg_ms = sum / #frame_intervals
-            draw_stats.max_ms = mx
+          if win_ms_n > 0 then
+            draw_stats.avg_ms = win_ms_sum / win_ms_n
+            draw_stats.max_ms = win_ms_max
           end
         end
         frame_count = frame_count + 1
-        if frame_count % log_every == 0 then
+        if tick_log_path and frame_count % log_every == 0 then
           flush_tick_log()
         end
 
@@ -2682,18 +2870,20 @@ function M.new(opts)
         if auto_advance then
           self:draw_tick()
         end
-        local done = clock()
-        self._probe_start = self._probe_start or now
-        self._probe_end = done
-        local world_ms, draw_ms = (after_world - now) * 1000, (done - after_world) * 1000
-        if stall_log_path and (gap_out > gap_threshold_ms or world_ms > stall_threshold_ms or draw_ms > stall_threshold_ms) then
-          local pf = io.open(stall_log_path, "a")
-          if pf then
-            local p = self.player and self:player()
-            pf:write(string.format("%s t=%.1fs frame=%d outside=%.0fms world=%.0fms draw=%.0fms lua=%.0fKB clip=%s\n",
-              os.date("%H:%M:%S"), now - self._probe_start, frame_count, gap_out, world_ms, draw_ms,
-              collectgarbage("count"), tostring(p and (p.override_clip or p.active_clip))))
-            pf:close()
+        if stall_log_path then
+          local done = clock()
+          self._probe_start = self._probe_start or now
+          self._probe_end = done
+          local world_ms, draw_ms = (after_world - now) * 1000, (done - after_world) * 1000
+          if gap_out > gap_threshold_ms or world_ms > stall_threshold_ms or draw_ms > stall_threshold_ms then
+            local pf = io.open(stall_log_path, "a")
+            if pf then
+              local p = self.player and self:player()
+              pf:write(string.format("%s t=%.1fs frame=%d outside=%.0fms world=%.0fms draw=%.0fms lua=%.0fKB clip=%s\n",
+                os.date("%H:%M:%S"), now - self._probe_start, frame_count, gap_out, world_ms, draw_ms,
+                collectgarbage("count"), tostring(p and (p.override_clip or p.active_clip))))
+              pf:close()
+            end
           end
         end
       end,
@@ -2738,6 +2928,10 @@ function M.launch_dummy(opts)
     scale = opts.scale or 1,
     backend = opts.backend or "gpu",
   })
+end
+
+function M.run_game(game_dir_or_path, opts)
+  return runtime_mod.run_game(M, game_dir_or_path, opts)
 end
 
 if pyro and type(pyro.command) == "function" then

@@ -340,10 +340,19 @@ function M.new(ctx)
     local timeout = step and step.timeout
     if is_nar then
       timeout = nil -- Never auto-advance narration.
-    elseif timeout == nil and not (step and step.auto_advance == false) then
-      timeout = presentation_mod.line_duration(text)
     elseif timeout == false then
       timeout = nil
+    elseif timeout == nil then
+      local step_aa = step and step.auto_advance
+      local should_auto
+      if step_aa ~= nil then
+        should_auto = (step_aa ~= false)
+      else
+        should_auto = not (d.ctx and d.ctx.dialog_auto_advance == false)
+      end
+      if should_auto then
+        timeout = presentation_mod.line_duration(text)
+      end
     end
 
     local act = (not is_nar) and d.ctx and d.ctx.actors and d.ctx.actors[spk] or nil

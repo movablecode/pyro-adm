@@ -73,14 +73,39 @@ function M.darken(hex, t)
   return M.mix_hex(hex, "#000000", t or 0.35)
 end
 
+local _with_alpha_cache = {}
+local _with_alpha_count = 0
+
 function M.with_alpha(hex, alpha)
+  local hkey = tostring(hex or "")
+  local akey = tostring(alpha)
+  local sub = _with_alpha_cache[hkey]
+  if sub then
+    local cached = sub[akey]
+    if cached then return cached end
+  end
   local r, g, b = M.parse_rgb(hex)
+  local res
   if type(alpha) == "string" then
     local a = tonumber(alpha, 16)
-    if a then return M.rgb_hex(r, g, b, a) end
+    if a then res = M.rgb_hex(r, g, b, a) end
   end
-  local a01 = clamp(tonumber(alpha) or 1, 0, 1)
-  return M.rgb_hex(r, g, b, a01 * 255)
+  if not res then
+    local a01 = clamp(tonumber(alpha) or 1, 0, 1)
+    res = M.rgb_hex(r, g, b, a01 * 255)
+  end
+  if _with_alpha_count > 256 then
+    _with_alpha_cache = {}
+    _with_alpha_count = 0
+    sub = nil
+  end
+  if not sub then
+    sub = {}
+    _with_alpha_cache[hkey] = sub
+  end
+  sub[akey] = res
+  _with_alpha_count = _with_alpha_count + 1
+  return res
 end
 
 function M.resolve(tbl)

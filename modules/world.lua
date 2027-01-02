@@ -51,6 +51,81 @@ function M.clamp_to_polygon(px, py, poly)
   return math.floor(best_x + 0.5), math.floor(best_y + 0.5)
 end
 
+local function room_camera(room)
+  return room and room.scale and room.scale.camera or nil
+end
+
+local function polygon_far_y(poly, horizon_y)
+  local min_y = nil
+  if poly then
+    for i = 1, #poly do
+      local py = poly[i][2]
+      if py > horizon_y + 1 and (not min_y or py < min_y) then
+        min_y = py
+      end
+    end
+  end
+  return min_y or (horizon_y + 1)
+end
+
+--- Compute the reference floor target (x_cm, z_cm) for a screen click (px, py).
+--- If (px, py) is at or above the horizon, clamp y to the floor polygon's far edge
+--- so the target stays at the same screen x on the farthest floor depth.
+function M.click_floor_point(px, py, room)
+  local cam = room_camera(room)
+  if not cam then return nil end
+  local p = projection.params(cam)
+  if not p then return nil end
+  local ref_y = py
+  if ref_y <= p.horizon_y + 1 then
+    ref_y = polygon_far_y(room.walk_area, p.horizon_y)
+  end
+  local fx, fz = projection.screen_to_floor(px, ref_y, p)
+  return fx, fz, ref_y
+end
+
+--- Clamp a floor point (fx, fz) to the nearest point on `poly` measured in floor cm.
+function M.clamp_floor_point_to_polygon(fx, fz, poly, cam)
+  if not poly or #poly < 3 or not cam then return nil end
+  local p = projection.params(cam)
+  if not p then return nil end
+  local best_cx, best_cz = nil, nil
+  local best_d2 = math.huge
+  local j = #poly
+  for i = 1, #poly do
+    local p1y = poly[j][2] > p.horizon_y + 1 and poly[j][2] or (p.horizon_y + 1)
+    local p2y = poly[i][2] > p.horizon_y + 1 and poly[i][2] or (p.horizon_y + 1)
+    local ax, az = projection.screen_to_floor(poly[j][1], p1y, p)
+    local bx, bz = projection.screen_to_floor(poly[i][1], p2y, p)
+    if ax and bx then
+      local cx, cz = closest_point_on_segment(fx, fz, ax, az, bx, bz)
+      local d2 = (fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)
+      if d2 < best_d2 then
+        best_d2 = d2
+        best_cx, best_cz = cx, cz
+      end
+    end
+    j = i
+  end
+  if not best_cx then return nil end
+  return projection.floor_to_screen(best_cx, best_cz, p)
+end
+
+function M.clamp_to_polygon_on_floor(px, py, poly, cam)
+  if not poly or #poly < 3 then return px, py end
+  local p = projection.params(cam)
+  if not p then return M.clamp_to_polygon(px, py, poly) end
+  if py > p.horizon_y + 1 and M.point_in_polygon(px, py, poly) then
+    return px, py
+  end
+  local ref_y = (py > p.horizon_y + 1) and py or polygon_far_y(poly, p.horizon_y)
+  local fx, fz = projection.screen_to_floor(px, ref_y, p)
+  if not fx then return M.clamp_to_polygon(px, py, poly) end
+  local sx, sy = M.clamp_floor_point_to_polygon(fx, fz, poly, p)
+  if not sx then return M.clamp_to_polygon(px, py, poly) end
+  return math.floor(sx + 0.5), math.floor(sy + 0.5)
+end
+
 function M.depth_scale(y, scale_cfg)
   if not scale_cfg then return 1.0 end
   if scale_cfg.mode == "camera" or scale_cfg.camera then
@@ -420,6 +495,190 @@ function M.find_path(sx, sy, tx, ty, room, cell_size, extra_obstacles)
     raw[#raw] = { x = gx_world, y = gy_world }
   end
   return raw, true
+end
+
+local function nudge_to_walkable(fx_px, fy_px, room, extra_obstacles, dist2_fn)
+  local rx, ry = math.floor(fx_px + 0.5), math.floor(fy_px + 0.5)
+  if M.is_walkable(rx, ry, room, extra_obstacles) then
+    return rx, ry
+  end
+  local best_x, best_y, best_d2 = nil, nil, math.huge
+  local function consider(x, y)
+    if M.is_walkable(x, y, room, extra_obstacles) then
+      local d2 = dist2_fn(x, y)
+      if d2 < best_d2 then
+        best_d2, best_x, best_y = d2, x, y
+      end
+    end
+  end
+  local fx0, fx1 = math.floor(fx_px), math.ceil(fx_px)
+  local fy0, fy1 = math.floor(fy_px), math.ceil(fy_px)
+  consider(fx0, fy0)
+  consider(fx1, fy0)
+  consider(fx0, fy1)
+  consider(fx1, fy1)
+  if best_x then return best_x, best_y end
+  for r = 1, 8 do
+    for dy = -r, r do
+      for dx = -r, r do
+        if math.abs(dx) == r or math.abs(dy) == r then
+          consider(rx + dx, ry + dy)
+        end
+      end
+    end
+    if best_x then return best_x, best_y end
+  end
+  return nil, nil
+end
+
+--- Choose the walkable AND reachable point (from sx,sy) nearest to click (tx,ty).
+--- When the room has a camera, distance is measured on the flat floor plane in cm
+--- (and clicks at/above the horizon clamp y to the floor polygon's far edge).
+--- Without a camera, screen pixel distance is used.
+function M.nearest_reachable(sx, sy, tx, ty, room, cell_size, extra_obstacles)
+  if not room then return tx, ty end
+  local cam = room_camera(room)
+  local p = cam and projection.params(cam) or nil
+  local ref_fx, ref_fz = nil, nil
+  local ref_y = ty
+  if p then
+    if ref_y <= p.horizon_y + 1 then
+      ref_y = polygon_far_y(room.walk_area, p.horizon_y)
+    end
+    ref_fx, ref_fz = projection.screen_to_floor(tx, ref_y, p)
+  end
+
+  local function dist2(ax, ay)
+    if ref_fx then
+      local afx, afz = projection.screen_to_floor(ax, ay, p)
+      if not afx then return math.huge end
+      local dx, dz = afx - ref_fx, afz - ref_fz
+      return dx * dx + dz * dz
+    end
+    local dx, dy = ax - tx, ay - ty
+    return dx * dx + dy * dy
+  end
+
+  local has_obs = (room.obstacles and #room.obstacles > 0) or (extra_obstacles and #extra_obstacles > 0)
+
+  -- 1. Direct candidate: click itself if walkable, else exact floor-distance polygon clamp.
+  local cx, cy = nil, nil
+  if M.is_walkable(tx, ty, room, extra_obstacles) then
+    cx, cy = tx, ty
+  elseif room.walk_area and #room.walk_area >= 3 and not M.point_in_polygon(tx, ty, room.walk_area) then
+    if ref_fx then
+      local fx_s, fy_s = M.clamp_floor_point_to_polygon(ref_fx, ref_fz, room.walk_area, p)
+      if fx_s then
+        cx, cy = nudge_to_walkable(fx_s, fy_s, room, extra_obstacles, dist2)
+      end
+    else
+      local px_c, py_c = M.clamp_to_polygon(tx, ty, room.walk_area)
+      cx, cy = nudge_to_walkable(px_c, py_c, room, extra_obstacles, dist2)
+    end
+  end
+
+  -- 2. If candidate is walkable and either there are no obstacles or find_path reaches it, accept it.
+  if cx and cy and M.is_walkable(cx, cy, room, extra_obstacles) then
+    if not has_obs then
+      return cx, cy
+    end
+    local _, found = M.find_path(sx, sy, cx, cy, room, cell_size, extra_obstacles)
+    if found then
+      return cx, cy
+    end
+  end
+
+  -- 3. Fallback when inside an obstacle/footprint or cut off: BFS over the same grid find_path uses.
+  if not has_obs then
+    return M.clamp_to_walkable(tx, ty, room, extra_obstacles)
+  end
+  cell_size = cell_size or room.cell_size or 20
+  local w = room.width or 1280
+  local h = room.height or 720
+  local cols = math.max(1, math.floor(w / cell_size))
+  local rows = math.max(1, math.floor(h / cell_size))
+
+  local function to_grid(x, y)
+    return math.max(0, math.min(cols - 1, math.floor(x / cell_size))),
+           math.max(0, math.min(rows - 1, math.floor(y / cell_size)))
+  end
+  local function to_world(gx, gy)
+    return gx * cell_size + cell_size * 0.5, gy * cell_size + cell_size * 0.5
+  end
+
+  local blocked_cells = nil
+  if extra_obstacles then
+    for _, ob in ipairs(extra_obstacles) do
+      if ob.kind == "ellipse" then
+        local ogx, ogy = to_grid(ob.x, ob.y)
+        if not blocked_cells then blocked_cells = {} end
+        blocked_cells[cell_key(ogx, ogy)] = true
+      end
+    end
+  end
+  local function cell_walkable(gx, gy)
+    if blocked_cells and blocked_cells[cell_key(gx, gy)] then
+      return false
+    end
+    local wx, wy = to_world(gx, gy)
+    return M.is_walkable(wx, wy, room, extra_obstacles)
+  end
+
+  local sgx, sgy = to_grid(sx, sy)
+  local start_k = cell_key(sgx, sgy)
+  local visited = { [start_k] = true }
+  local queue = { { gx = sgx, gy = sgy } }
+  local q_head = 1
+  local dirs = {
+    { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+    { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 },
+  }
+
+  local best_wx, best_wy, best_d2 = nil, nil, math.huge
+  while q_head <= #queue do
+    local cur = queue[q_head]
+    q_head = q_head + 1
+    local wx, wy = to_world(cur.gx, cur.gy)
+    if M.is_walkable(wx, wy, room, extra_obstacles) then
+      local d2 = dist2(wx, wy)
+      if d2 < best_d2 then
+        best_d2, best_wx, best_wy = d2, wx, wy
+      end
+    end
+    for _, d in ipairs(dirs) do
+      local ngx, ngy = cur.gx + d[1], cur.gy + d[2]
+      if ngx >= 0 and ngx < cols and ngy >= 0 and ngy < rows then
+        local nk = cell_key(ngx, ngy)
+        if not visited[nk] and cell_walkable(ngx, ngy) then
+          visited[nk] = true
+          queue[#queue + 1] = { gx = ngx, gy = ngy }
+        end
+      end
+    end
+  end
+
+  if not best_wx then
+    return math.floor(sx + 0.5), math.floor(sy + 0.5)
+  end
+
+  -- Refine locally around best reachable cell (step 2 px within +/- cell_size)
+  -- keeping only points that stay walkable and inside a visited reachable cell.
+  local rx0, ry0 = best_wx, best_wy
+  local half = cell_size
+  for dy = -half, half, 2 do
+    for dx = -half, half, 2 do
+      local px_c, py_c = rx0 + dx, ry0 + dy
+      local cgx, cgy = to_grid(px_c, py_c)
+      if visited[cell_key(cgx, cgy)] and M.is_walkable(px_c, py_c, room, extra_obstacles) then
+        local d2 = dist2(px_c, py_c)
+        if d2 < best_d2 then
+          best_d2, best_wx, best_wy = d2, px_c, py_c
+        end
+      end
+    end
+  end
+  local out_x, out_y = nudge_to_walkable(best_wx, best_wy, room, extra_obstacles, dist2)
+  return out_x or math.floor(best_wx + 0.5), out_y or math.floor(best_wy + 0.5)
 end
 
 function M.new_room(def)

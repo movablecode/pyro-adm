@@ -1,7 +1,7 @@
 -- modules/dock.lua — ADM corner dock with staggered fan-out icons and built-in translucent modals.
 -- Mechanics live here; the game declares which entries exist and supplies save dir / callbacks.
--- Closed (bottom-right): [Inventory][Game] with [Game] at the very corner.
--- Open fan (left of [Inventory], nearest = most used): ...entries..., right-to-left.
+-- Closed (bottom-right): [인벤토리][게임] with [게임] at the very corner.
+-- Open fan (left of [인벤토리], nearest = most used): ...entries..., right-to-left.
 -- All icons match the exact frame, size, and pixel-art style of modules/inventory.lua's bag icon.
 
 local presentation_mod = require("modules.presentation")
@@ -227,7 +227,7 @@ function M.new(opts)
     fast_walk_factor = tonumber(opts.fast_walk_factor) or tonumber(opts.fast_walk_default) or 1.6,
     fast_walk_label = (type(opts.fast_walk_label) == "string" and opts.fast_walk_label ~= "") and opts.fast_walk_label or "Fast Walk",
 
-    -- Fan-out animation (staggered ~40ms ease-out slide)
+    -- Fan-out animation ("촤라락": ~40ms stagger, short ease-out slide)
     stagger_s = tonumber(opts.stagger_s) or 0.04,
     slide_dur_s = tonumber(opts.slide_dur_s) or 0.14,
     fan_open = false,
@@ -322,9 +322,6 @@ function M.new(opts)
     if type(self.perf_log_path) == "string" and self.perf_log_path ~= "" then
       return self.perf_log_path
     end
-    if pyro and pyro.game then
-      return "settings_perf.log"
-    end
     return nil
   end
 
@@ -416,6 +413,19 @@ function M.new(opts)
     return true
   end
 
+  --- Reset transient dock UI state on new game / restart while preserving save slots & user settings.
+  function dock:reset_ui()
+    self:close_all()
+    self.fan_time = 0
+    self.hovered_id = nil
+    self.hover_btn = nil
+    self.toast = nil
+    self.log_scroll = 0
+    self._log_max_scroll = 0
+    self.log_tab = "dialog"
+    return true
+  end
+
   function dock:open_modal(name, inst)
     if self.modal ~= nil or self._lock_inst ~= nil then
       self:close_modal()
@@ -451,7 +461,7 @@ function M.new(opts)
     self.hover_btn = nil
   end
 
-  -- Rects for the two closed corner icons: [Inventory][Game]
+  -- Rects for the two closed corner icons: [인벤토리][게임]
   function dock:menu_rect(W, H)
     local w = tonumber(W) or self._last_W or 1280
     local h = tonumber(H) or self._last_H or 720
@@ -482,7 +492,7 @@ function M.new(opts)
     return ease_out_cubic(raw)
   end
 
-  -- Entries sit to the LEFT of [Inventory], index 1 = nearest (most used).
+  -- Entries sit to the LEFT of [인벤토리], index 1 = nearest (most used).
   function dock:entry_rect(index, W, H, progress_override)
     local ir = self:inventory_rect(W, H)
     local p = progress_override
@@ -706,10 +716,7 @@ function M.new(opts)
 
   function dock:load_settings()
     local out = {}
-    local f = io.open(self.settings_path, "r")
-    if not f then return out end
-    local raw = f:read("*a")
-    f:close()
+    local raw = save_mod.read_text(self.settings_path)
     if type(raw) ~= "string" then return out end
     local ok, decoded = pcall(save_mod.decode_json, raw)
     if ok and type(decoded) == "table" then
@@ -741,22 +748,13 @@ function M.new(opts)
     if type(tbl) == "table" then
       for k, v in pairs(tbl) do cur[k] = v end
     end
-    local f = io.open(self.settings_path, "w")
-    if not f and self.save_dir and self.save_dir ~= "" then
-      save_mod.ensure_dir(self.save_dir)
-      f = io.open(self.settings_path, "w")
-    end
-    if not f then
-      if t0 then self:_record_settings_perf("save", (perf_now() - t0) * 1000) end
-      return false
-    end
     local fs_str = (cur.fullscreen == true) and "true" or "false"
     local raw_f = (cur.fast_walk_factor ~= nil) and cur.fast_walk_factor or self.fast_walk_factor
     local fwf_val = self:clamp_fast_walk_factor(raw_f)
-    f:write(string.format('{\n  "fullscreen": %s,\n  "fast_walk_factor": %.1f\n}\n', fs_str, fwf_val))
-    f:close()
+    local body = string.format('{\n  "fullscreen": %s,\n  "fast_walk_factor": %.1f\n}\n', fs_str, fwf_val)
+    local ok_w = save_mod.write_text(self.settings_path, body)
     if t0 then self:_record_settings_perf("save", (perf_now() - t0) * 1000) end
-    return true
+    return ok_w == true
   end
 
   function dock:apply_startup_settings(inst)
@@ -1032,7 +1030,7 @@ function M.new(opts)
             return true, "dock_entry:" .. tostring(entry.id)
           end
         end
-        -- Clicking [Inventory] folds fan and opens inventory drawer cleanly (never open together).
+        -- Clicking [인벤토리] folds fan and opens inventory drawer cleanly (never open together).
         local ir = self:inventory_rect(W, H)
         if point_in_rect(x, y, ir) then
           self:close_fan()
@@ -1048,7 +1046,7 @@ function M.new(opts)
       return true, "dock_close_outside"
     end
 
-    -- 4. Closed dock: only [Game] toggle button responds here.
+    -- 4. Closed dock: only [게임] toggle button responds here.
     if btn == "left" then
       local mr = self:menu_rect(W, H)
       if point_in_rect(x, y, mr) then
@@ -1167,7 +1165,17 @@ function M.new(opts)
   end
 
   local function draw_save_load_modal(self_ref, g, W, H, sc, lh)
-    local bw, bh = 560, 360
+    local n = math.max(1, self_ref.slot_count or 3)
+    local cols = (n > 4) and 2 or 1
+    local rows = math.ceil(n / cols)
+    local slot_gap = 12
+    local header_h = 66
+    local pad_bottom = 22
+    local max_bh = math.max(200, H - 40)
+    local slot_h = math.min(82, math.floor((max_bh - header_h - pad_bottom - (rows - 1) * slot_gap) / rows))
+    slot_h = math.max(54, slot_h)
+    local bw = (cols == 2) and math.min(920, W - 40) or 560
+    local bh = header_h + rows * slot_h + (rows - 1) * slot_gap + pad_bottom
     local bx = round((W - bw) / 2)
     local by = round((H - bh) / 2)
     draw_panel_box(g, bx, by, bw, bh, self_ref.modal_bg, self_ref.outline_color, self_ref.border_color)
@@ -1176,13 +1184,14 @@ function M.new(opts)
     presentation_mod.draw_outlined_text(g, bx + 22, by + 16, title, self_ref.hover_border, sc, self_ref.outline_color)
     draw_button(g, bx + bw - 54, by + 12, 40, 34, "X", self_ref.hover_btn == "close", false, sc, lh, self_ref, self_ref._modal_hits, { id = "close" })
 
-    local slot_y = by + 66
-    local slot_h = 82
-    local slot_gap = 12
-    for i = 1, self_ref.slot_count do
-      local sy = slot_y + (i - 1) * (slot_h + slot_gap)
-      local sx = bx + 22
-      local sw = bw - 44
+    local slot_y = by + header_h
+    local col_gap = 14
+    local sw = math.floor((bw - 44 - (cols - 1) * col_gap) / cols)
+    for i = 1, n do
+      local col = (i - 1) % cols
+      local row = math.floor((i - 1) / cols)
+      local sx = bx + 22 + col * (sw + col_gap)
+      local sy = slot_y + row * (slot_h + slot_gap)
       local meta = self_ref.slot_meta[i]
       local hovered = (self_ref.hover_btn == ("slot_" .. i))
       local p_base = self_ref._theme_panel or theme_mod.DEFAULT.panel
@@ -1192,8 +1201,8 @@ function M.new(opts)
       if meta and meta.exists then
         local head = string.format(self_ref.labels.slot_fmt, i, tostring(meta.room_title or meta.room_id))
         local sub = tostring(meta.saved_at or "")
-        presentation_mod.draw_outlined_text(g, sx + 16, sy + 14, head, self_ref.text_color, sc, self_ref.outline_color)
-        presentation_mod.draw_outlined_text(g, sx + 16, sy + 46, sub, self_ref._theme_name or self_ref.border_color, math.max(1, sc - 1), self_ref.outline_color)
+        presentation_mod.draw_outlined_text(g, sx + 16, sy + 12, head, self_ref.text_color, sc, self_ref.outline_color)
+        presentation_mod.draw_outlined_text(g, sx + 16, sy + math.min(46, slot_h - 24), sub, self_ref._theme_name or self_ref.border_color, math.max(1, sc - 1), self_ref.outline_color)
       else
         local head = string.format(self_ref.labels.slot_empty_fmt, i)
         presentation_mod.draw_outlined_text(g, sx + 16, sy + round((slot_h - lh) * 0.5), head, "#7C8594", sc, self_ref.outline_color)
@@ -1212,7 +1221,7 @@ function M.new(opts)
     presentation_mod.draw_outlined_text(g, bx + 22, by + 16, "Log", self_ref.hover_border, sc, self_ref.outline_color)
     draw_button(g, bx + bw - 54, by + 12, 40, 34, "X", self_ref.hover_btn == "close", false, sc, lh, self_ref, self_ref._modal_hits, { id = "close" })
 
-    -- Tabs: Dialog | Characters n/m
+    -- Tabs: 대화 | 인물 n/m
     local met_n, total_n = 0, 0
     if inst and inst.intro_card and type(inst.intro_card.met_count) == "function" then
       met_n, total_n = inst.intro_card:met_count(inst)
@@ -1431,7 +1440,7 @@ function M.new(opts)
 
     local tooltip_label, tooltip_rect = nil, nil
 
-    -- 1. Fan-out icons (drawn behind [Inventory]/[Game] so they slide out cleanly from behind)
+    -- 1. Fan-out icons (drawn behind [인벤토리]/[게임] so they slide out cleanly from behind)
     if self.fan_open or self.fan_time > 0.001 then
       for i = #self.entries, 1, -1 do
         local entry = self.entries[i]
@@ -1450,7 +1459,7 @@ function M.new(opts)
       end
     end
 
-    -- 2. Very corner [Menu] button
+    -- 2. Very corner [토글] button
     local mr = self:menu_rect(w, h)
     local menu_hover = (self.hovered_id == "menu") or self.fan_open
     draw_icon_frame(g, mr.x, mr.y, mr.w, mr.h, menu_hover and self.hover_border or self.border_color, self.bg_color)

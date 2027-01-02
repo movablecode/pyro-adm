@@ -33,6 +33,8 @@ M.SCHEMA = {
     very_bored_gap_s     = { type = "number",  default = 120,   min = 0,    max = 3600,  hot_reload = true  },
     signature_after_s    = { type = "number",  default = 180,   min = 1,    max = 3600,  hot_reload = true  },
     signature_gap_s      = { type = "number",  default = 300,   min = 0,    max = 3600,  hot_reload = true  },
+    sigh_after_s         = { type = "number",  default = 120,   min = 1,    max = 3600,  hot_reload = true  },
+    sigh_gap_s           = { type = "number",  default = 360,   min = 0,    max = 3600,  hot_reload = true  },
     player_walk_chance   = { type = "number",  default = 0.35,  min = 0.0,  max = 1.0,   hot_reload = true  },
     roam_min_margin_px   = { type = "number",  default = 80,    min = 0,    max = 400,   hot_reload = true  },
     plain_min_s          = { type = "number",  default = 6.0,   min = 0.5,  max = 120.0, hot_reload = true  },
@@ -366,6 +368,9 @@ function M.apply(inst, settings, modules_tbl)
         elseif t.name == "signature" then
           t.after = settings.idle.signature_after_s
           t.gap = settings.idle.signature_gap_s
+        elseif t.name == "sigh" then
+          t.after = settings.idle.sigh_after_s
+          t.gap = settings.idle.sigh_gap_s
         end
       end
     end

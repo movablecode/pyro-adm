@@ -624,7 +624,7 @@ function M.new(opts)
       end
       -- Hover label above bag icon when dock is enabled
       if self.hovered_bag and show_bag and not self.open_state and not (dref and dref:is_modal_open()) then
-        local lbl = (inst and inst.inventory_label) or self.label or "Inventory"
+        local lbl = self.label or "Inventory"
         local tw = presentation_mod.text_width(lbl, sc, g)
         local pad_x, pad_y = 10, 6
         local bw = tw + pad_x * 2

@@ -126,7 +126,7 @@ end
 -- Apply declarative effects directly on a node or inside node.effects:
 --   set_flags  = { "a", "b" } or { a = true, b = false }
 --   clear_flags = { "a" }
---   give_items = { "opener" }
+--   give_items = { "item_a" }
 --   take_items = { "key" }
 function M.apply_effects(inst, obj)
   if not inst or type(obj) ~= "table" then return false end

@@ -126,6 +126,27 @@ function M.y_to_z(y, cam)
   return p.height_cm * (p.f / (dy * p.cos_p * p.cos_p) - p.tan_p)
 end
 
+--- Convert screen point (sx, sy) to floor coordinates (x_cm, z_cm) on Y = height_cm.
+--- Returns nil if the point is at or above the horizon (no ground intersection).
+function M.screen_to_floor(sx, sy, cam)
+  local p = resolve(cam)
+  if not p then return nil end
+  local z = M.y_to_z(sy, p)
+  if not z then return nil end
+  local zc = p.height_cm * p.sin_p + z * p.cos_p
+  if zc <= 1e-6 then return nil end
+  local x = (sx - p.cx) * zc / p.f
+  return x, z
+end
+
+--- Convert floor coordinates (x_cm, z_cm) on Y = height_cm back to screen (sx, sy).
+function M.floor_to_screen(x_cm, z_cm, cam)
+  local p = resolve(cam)
+  if not p then return nil end
+  local sx, sy = M.project_3d(x_cm, p.height_cm, z_cm, p)
+  return sx, sy
+end
+
 --- Move along floor depth z by dz_cm (positive = farther/back, negative = closer/front)
 --- and return the resulting foot screen coordinate y1, new z1, and previous z0.
 function M.step_z_to_y(y, dz_cm, cam)

@@ -37,16 +37,9 @@ function M.new(opts)
     default_look_text = opts.default_look_text,
     default_talk_text = opts.default_talk_text,
     default_stand_offset = tonumber(opts.default_stand_offset) or 110,
-    after_end_flag = opts.after_end_flag,
-    look_labels = {},
+    end_flag = opts.end_flag or opts.after_end_flag,
+    after_end_flag = opts.after_end_flag or opts.end_flag,
   }
-  if type(opts.look_labels) == "table" then
-    for _, lbl in ipairs(opts.look_labels) do
-      if type(lbl) == "string" and lbl ~= "" then
-        ci.look_labels[lbl:lower()] = true
-      end
-    end
-  end
 
   function ci:set_defaults(d)
     if type(d) ~= "table" then return end
@@ -62,15 +55,9 @@ function M.new(opts)
     if tonumber(d.default_stand_offset) then
       self.default_stand_offset = tonumber(d.default_stand_offset)
     end
-    if d.after_end_flag ~= nil then
-      self.after_end_flag = d.after_end_flag
-    end
-    if type(d.look_labels) == "table" then
-      for _, lbl in ipairs(d.look_labels) do
-        if type(lbl) == "string" and lbl ~= "" then
-          self.look_labels[lbl:lower()] = true
-        end
-      end
+    if d.end_flag ~= nil or d.after_end_flag ~= nil then
+      self.end_flag = d.end_flag or d.after_end_flag
+      self.after_end_flag = d.after_end_flag or d.end_flag
     end
   end
 
@@ -113,6 +100,12 @@ function M.new(opts)
     if def.default_talk ~= nil then
       rec.default_talk = def.default_talk
     end
+    if def.after_end_flag ~= nil then
+      rec.after_end_flag = def.after_end_flag
+    end
+    if def.end_flag ~= nil then
+      rec.end_flag = def.end_flag
+    end
     if type(def.talk) == "table" then
       for node_id, node in pairs(def.talk) do
         rec.talk[node_id] = node
@@ -146,9 +139,6 @@ function M.new(opts)
     end
     if def.home_room ~= nil then
       rec.home_room = def.home_room
-    end
-    if def.after_end_flag ~= nil then
-      rec.after_end_flag = def.after_end_flag
     end
     return rec
   end
@@ -211,13 +201,13 @@ function M.new(opts)
     if rec and type(rec.look_lines) == "table" and #rec.look_lines > 0 then
       return shallow_copy_array(rec.look_lines)
     end
-    -- Try extracting "say" lines from the character's menu "look" entry
+    -- Try extracting "say" lines from the character's menu "look" / "보기" entry
     local menu = self:get_menu(actor_id, inst)
     if type(menu) == "table" then
       for _, it in ipairs(menu) do
         if type(it) == "table" and it.action == "say" and type(it.lines) == "table" and #it.lines > 0 then
-          local lbl = tostring(it.label or ""):lower()
-          if it.is_look == true or it.kind == "look" or lbl == "look" or self.look_labels[lbl] then
+          local lbl = tostring(it.label or "")
+          if lbl == "보기" or lbl:lower() == "look" then
             return shallow_copy_array(it.lines)
           end
         end
@@ -240,8 +230,8 @@ function M.new(opts)
     local rec = self.defs[actor_id]
 
     -- Check post-ending / after_end redirect when starting a fresh talk.
-    local after_flag = (rec and rec.after_end_flag) or self.after_end_flag
-    if target_node == "start" and after_flag and inst and inst.flags and inst.flags[after_flag] then
+    local end_flag = (rec and (rec.after_end_flag or rec.end_flag)) or self.after_end_flag or self.end_flag or (inst and (inst.after_end_flag or inst.end_flag))
+    if target_node == "start" and end_flag and inst and inst.flags and inst.flags[end_flag] then
       if room_talk and room_talk.after_end then
         return clone_talk_node(room_talk.after_end), "after_end", "room_talk"
       end

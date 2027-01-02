@@ -4,6 +4,7 @@ local M = {}
 
 M.DEFAULTS = {
   -- order matters: rarest first
+  { name = "sigh", after = 120, gap = 360 },
   { name = "signature", after = 180, gap = 300 },
   { name = "very_bored", after = 100, gap = 120 },
   { name = "bored", after = 40, gap = 45 },

@@ -184,19 +184,6 @@ local function draw_soft_radial_glow(g, cx, cy, hw, hh, color, peak_alpha)
   if has_blend then pcall(g.blend, "alpha") end
 end
 
--- Dim the close-up panel everywhere EXCEPT the hovered hotspot rect.
-local function draw_surround_dim(g, px, py, pw, ph, hx, hy, hw, hh, dim_color)
-  if type(g.fill) ~= "function" then return end
-  local x0 = clamp(round(hx), px, px + pw)
-  local y0 = clamp(round(hy), py, py + ph)
-  local x1 = clamp(round(hx + hw), px, px + pw)
-  local y1 = clamp(round(hy + hh), py, py + ph)
-  if y0 > py then g.fill(px, py, pw, y0 - py, dim_color) end
-  if y1 < py + ph then g.fill(px, y1, pw, (py + ph) - y1, dim_color) end
-  if x0 > px and y1 > y0 then g.fill(px, y0, x0 - px, y1 - y0, dim_color) end
-  if x1 < px + pw and y1 > y0 then g.fill(x1, y0, (px + pw) - x1, y1 - y0, dim_color) end
-end
-
 -- Very faint occasional glint for idle clickable items (no rectangle outlines).
 local function draw_idle_glint(g, cx, cy, clock_s, idx, color)
   local period = 7.5 + (idx % 3) * 1.8
@@ -496,6 +483,17 @@ function M.new(opts)
     return true
   end
 
+  function mp:reset(inst)
+    if type(self.is_open) == "function" and self:is_open() then
+      self:close("restart", inst)
+    end
+    self.hover_hotspot = nil
+    self.hover_label = nil
+    self.hover_control = nil
+    self:import_state({})
+    return true
+  end
+
   function mp:active_hotspots(inst)
     local sc = self.active_scene
     if not sc then return {} end
@@ -629,9 +627,9 @@ function M.new(opts)
           end
         elseif t == "narrate" then
           if type(act.lines) == "table" then
-            speak_lines(inst, act.lines, "narration")
+            speak_lines(inst, act.lines, "지문")
           elseif act.text and inst then
-            speak_lines(inst, { { who = "narration", text = act.text } }, "narration")
+            speak_lines(inst, { { who = "지문", text = act.text } }, "지문")
           end
         elseif t == "set_flag" then
           if inst and act.flag then state_mod.set_flag(inst, act.flag, act.value ~= false) end

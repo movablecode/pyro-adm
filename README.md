@@ -1,6 +1,6 @@
 # pyro-adm
 
-Standalone pure-Lua adventure middleware for `pyro.game` (`pyro >= 0.9.16`).
+Standalone pure-Lua adventure middleware for `pyro.game` (`pyro >= 0.9.34`, the version 0.5.0 was verified on).
 Independent sibling plugin to `pyro-acm` — **zero dependency on ACM**.
 
 ## Modules
@@ -34,13 +34,71 @@ Independent sibling plugin to `pyro-acm` — **zero dependency on ACM**.
 - `modules/expression_cut.lua` — Side-panel expression cut overlay (slide-in, hold, slide-out, fail-open image loading)
 - `modules/modal_play.lua` — Close-up mini-room overlay with outline-free hover (surround dim, soft additive glow, sprite brighten, pointer cursor, debug hit toggle)
 - `modules/ending_screen.lua` — Declarative chapter-ending overlay (`restart` / `continue` actions)
+- `modules/game_settings.lua` — Game settings parsing, validation, defaults merge, and hot-reload diff/apply
+- `modules/hot_reload.lua` — File change detection utility for hot reloading
+- `modules/doors.lua` — Door open/close/shake frame state, drawing, and logging
+- `modules/dialog_chain.lua` — Chained dialog/talk-node runner
+- `modules/slider.lua` — Generic UI slider widget
+- `modules/talk_mouth.lua` — Talking mouth animation frame helpers
+- `modules/json.lua` — Pure-Lua JSON encoder/decoder
+- `modules/text_db.lua` — Localized string table loader and lookup
+- `modules/game_loader.lua` — Game pack loader (`game.lua`, manifest, settings, places, scripts, text DB)
+- `modules/motion.lua` — Motion loader, subsampling, motion map builder, walk speed measurement, turn steps, clip actions
+- `modules/assets.lua` — Sprite/motion preloading, manifest/place/interact apply, hot-reload watcher
+- `modules/behavior.lua` — Player idle pool, autonomy/roam wiring, rare idle evaluation & playback
+- `modules/input.lua` — Mouse/hover/move/click/keyboard routing to active UI, dialogs, and hotkeys
+- `modules/room_builder.lua` — Initial room list and actor definition builder from loaded game pack
+- `modules/scene_builder.lua` — Hotspot-to-NPC conversion, room parts, cursor/hover labels, midground/HUD callbacks
+- `modules/scene_setup.lua` — `inst.scene.setup` wiring (styles, UI labels, fonts, palette, lifecycle hooks)
+- `modules/events.lua` — Cutscene/event playback (`play_event`) and ending-screen continue cleanup
+- `modules/boot.lua` — Game pack loading, `adm.new`, subsystem wiring (`new_game`), start/stop, `launch`/`run_game`
+- `modules/runtime.lua` — Compatibility facade forwarding to `modules/boot.lua`
+
+## Using ADM as a Dependency
+ADM is designed to be installed once as a sibling plugin (e.g. `plugins/installed/adm` or `plugins/local/adm`) and depended on by games.
+
+1. Declare the dependency in your game's `pyro-plugin.moon`:
+   ```moon
+   dependencies: {
+     adm: ">=0.5.0"
+   }
+   ```
+2. Resolve the sibling ADM plugin directory (do not embed a copy of ADM inside the game) and prepend it to `package.path` so ADM's internal `require("modules.*")` calls resolve cleanly:
+   ```lua
+   local function prepend_path(dir)
+     local entry = dir .. "/?.lua;" .. dir .. "/?/init.lua;"
+     if not package.path:find(entry, 1, true) then
+       package.path = entry .. package.path
+     end
+   end
+   -- Probe ../adm, ../../installed/adm, ../../local/adm, etc.
+   prepend_path(adm_dir)
+   local adm = dofile(adm_dir .. "/init.lua")
+   ```
+   When loading `adm` directly from another path, `init.lua` also bootstraps its own directory onto `package.path` automatically via `debug.getinfo`.
+3. Launch your game pack via the high-level runtime or the low-level instance API:
+   - High-level: `adm.run_game(ROOT_DIR .. "/game.lua", { root_dir = ROOT_DIR, plugin_dir = ROOT_DIR })`
+   - Low-level: `local inst = adm.new({ ... })` (compatible with games targeting `>=0.2.0`).
+
+### Dialog Auto-Advance (`dialog_auto_advance`)
+Starting in **0.5.0**, non-narration dialog lines auto-advance by default using `presentation.line_duration(text)` (minimum `1.5s`). Earlier versions (e.g. `0.2.0`) left lines open until the player clicked.
+
+To keep dialog lines open until the player clicks/advances, set `dialog_auto_advance = false` at the game level:
+- `adm.new({ dialog_auto_advance = false })`
+- `inst:load_data({ pack = { dialog_auto_advance = false, ... }, ... })`
+- `game.lua`: `dialog_auto_advance = false` (passed through `modules/boot.lua`)
+
+Per-step options always win over the game-level setting:
+- `timeout = <seconds>` or `auto_advance = true` forces auto-advance even when `dialog_auto_advance = false`.
+- `timeout = false` or `auto_advance = false` keeps a single line open even when `dialog_auto_advance = true`.
+- Narration lines never auto-advance.
 
 ## Docs
 - `docs/direction.md` — Direction library model, "department store" rule, and "selection over replacement" architecture
 - `docs/catalog.md` — Selectable presentation styles by role, inputs, and status
 - `docs/pie-menu.md` — Radial pie menu operating rules and appearance constraints
 - `docs/core-loop.md` — World-tick / draw-tick separation, half-tick rounding, and loading-time clock rule
-- `docs/migration-plan.md` — Candidates for migrating reusable mechanisms from game scripts (`m0`) into ADM, plus `classic_scumm` design
+- `docs/migration-plan.md` — Candidates for migrating reusable mechanisms from game scripts into ADM, plus `classic_scumm` design
 - `design/8dir-direction-model.md` — 8-direction motion model
 - `design/v0.3-common-motions.md` — v0.3 common motions design
 
@@ -71,6 +129,12 @@ Player and NPC characters share the exact same queue-lock and halt API on both `
 - **System HUD**: F10 detail mode (`layers.draw_system_stats`) displays active lock holders (`locks: (none)` or `locks (N): <actor>: pop=... push=...`).
 
 ## Changelog
+- **0.5.0**
+  - Extracted game runtime & loader subsystems into ADM modules: `boot.lua`, `runtime.lua`, `game_loader.lua`, `game_settings.lua`, `json.lua`, `text_db.lua`, `motion.lua`, `assets.lua`, `behavior.lua`, `input.lua`, `room_builder.lua`, `scene_builder.lua`, `scene_setup.lua`, `events.lua`, `doors.lua`, `dialog_chain.lua`, `hot_reload.lua`, `slider.lua`, `talk_mouth.lua`.
+  - **Behaviour change**: Dialog auto-advance (`presentation.line_duration(text)`) is now enabled by default for non-narration lines. Added game-level `dialog_auto_advance` option (default `true`) in `adm.new`, `load_data` (`pack.dialog_auto_advance`), and `game.lua` (`modules/boot.lua`); per-step `timeout` / `auto_advance` settings still take precedence.
+  - Games now run as thin bootstraps declaring `dependencies: { adm: ">=0.5.0" }` and calling `adm.run_game(...)` against a sibling `installed/adm` or `local/adm` plugin.
+  - Added tests for click-stuck recovery, dock quit behavior, lock lifetime, turn-wait-click, slider, and talk-turn.
+  - Updated `VERSION` to `"0.5.0"` in `pyro-plugin.moon` and `init.lua`.
 - **0.4.1** (local working tree)
   - Added unified `inst:restart_game(restart_opts)` (clears dialog/history/choices, menu, inventory drawer, dock, ending screen, modal play, expression cuts, flags/inventory/counters/logs, pending/hover/idle/transition state, and locks; resets world state and enters `start_room_id`/`start_pos`/`start_dir`).
   - Added `modules/click_dispatch.lua` (`inst:configure_click_dispatch(cfg)`) for generic click dispatch, context-menu opening/execution, door sequences, and pending-interaction helpers. Added `tests/test_restart_and_click_dispatch.lua` with neutral data.

@@ -53,7 +53,7 @@ function M.set_narration_speakers(list)
 end
 
 function M.is_narration(speaker)
-  return speaker ~= nil and M.NARRATION_SPEAKERS[speaker] == true
+  return speaker ~= nil and (M.NARRATION_SPEAKERS[speaker] == true or speaker == "지문")
 end
 
 local OUTLINE_OFFSETS = {
@@ -217,11 +217,19 @@ function M.to_hex(col, fallback)
   return fallback or M.DEFAULT_TEXT_COLOR
 end
 
+local TEXT_OPTS_CACHE = {}
+
 function M.draw_outlined_text(g, x, y, text, color, scale, outline_color)
   if not g or type(g.text) ~= "function" then return end
-  local opts = { scale = scale or 1 }
+  local sc = scale or 1
+  local opts = TEXT_OPTS_CACHE[sc]
+  if not opts then
+    opts = { scale = sc }
+    TEXT_OPTS_CACHE[sc] = opts
+  end
   local oc = outline_color or M.OUTLINE_COLOR
-  for _, o in ipairs(OUTLINE_OFFSETS) do
+  for i = 1, #OUTLINE_OFFSETS do
+    local o = OUTLINE_OFFSETS[i]
     g.text(x + o[1], y + o[2], text, oc, opts)
   end
   g.text(x, y, text, M.to_hex(color, M.DEFAULT_TEXT_COLOR), opts)
@@ -318,7 +326,7 @@ function M.draw_box_overhead(g, W, H, say_data, opts)
   local layout = M.compute_box_overhead_layout(say_data.text, anchor_x, anchor_top_y, W, H, opts, g)
   local bg = say_data.bg_color or opts.bg_color or M.DEFAULT_BOX_BG
   local border = opts.border_color
-  local color = M.to_hex(opts.color or say_data.color, M.DEFAULT_TEXT_COLOR)
+  local color = M.to_hex(say_data.color or opts.color, M.DEFAULT_TEXT_COLOR)
   local outline = opts.outline_color or M.OUTLINE_COLOR
 
   if type(g.fill) == "function" then
@@ -489,22 +497,22 @@ function M.compute_narration_layout(W, H, opts)
   }
 end
 
+local NAR_LAYOUT_OPTS = {}
+
 -- Draw wide bottom narration box with no speaker name and UTF-8-safe typewriter reveal.
 function M.draw_narration(g, W, H, nar_data, opts)
   if not g or not nar_data then return nil end
   opts = opts or {}
   local sc = math.max(2, tonumber(opts.scale) or tonumber(nar_data.scale) or M.NARRATION_SCALE)
-  local layout_opts = {
-    width = opts.width or nar_data.width or M.NARRATION_WIDTH,
-    margin = opts.margin or M.NARRATION_MARGIN,
-    pad_x = opts.pad_x or M.NARRATION_PAD_X,
-    pad_y = opts.pad_y or M.NARRATION_PAD_Y,
-    scale = sc,
-    line_h = opts.line_h or nar_data.line_h,
-    gap = opts.gap or M.NARRATION_LINE_GAP,
-    max_lines = opts.max_lines or M.NARRATION_MAX_LINES,
-  }
-  local layout = M.compute_narration_layout(W, H, layout_opts)
+  NAR_LAYOUT_OPTS.width = opts.width or nar_data.width or M.NARRATION_WIDTH
+  NAR_LAYOUT_OPTS.margin = opts.margin or M.NARRATION_MARGIN
+  NAR_LAYOUT_OPTS.pad_x = opts.pad_x or M.NARRATION_PAD_X
+  NAR_LAYOUT_OPTS.pad_y = opts.pad_y or M.NARRATION_PAD_Y
+  NAR_LAYOUT_OPTS.scale = sc
+  NAR_LAYOUT_OPTS.line_h = opts.line_h or nar_data.line_h
+  NAR_LAYOUT_OPTS.gap = opts.gap or M.NARRATION_LINE_GAP
+  NAR_LAYOUT_OPTS.max_lines = opts.max_lines or M.NARRATION_MAX_LINES
+  local layout = M.compute_narration_layout(W, H, NAR_LAYOUT_OPTS)
   local pages = nar_data.pages
   if type(pages) ~= "table" or #pages == 0 then
     pages = M.paginate_narration(nar_data.text or "", layout.inner_w, layout.scale, layout.max_lines, g)
@@ -534,16 +542,23 @@ function M.draw_narration(g, W, H, nar_data, opts)
   end
 
   local visible_lines = {}
+  local is_complete = (revealed >= total_chars)
   local rem = revealed
-  for i, ln in ipairs(page.lines) do
-    local ln_len = M.utf8_len(ln)
+  local p_lines = page.lines
+  for i = 1, #p_lines do
+    local ln = p_lines[i]
     local draw_str = ""
-    if rem >= ln_len then
+    if is_complete then
       draw_str = ln
-      rem = rem - ln_len
     elseif rem > 0 then
-      draw_str = M.utf8_prefix(ln, rem)
-      rem = 0
+      local ln_len = M.utf8_len(ln)
+      if rem >= ln_len then
+        draw_str = ln
+        rem = rem - ln_len
+      else
+        draw_str = M.utf8_prefix(ln, rem)
+        rem = 0
+      end
     end
     visible_lines[i] = draw_str
     if draw_str ~= "" then
@@ -556,7 +571,7 @@ function M.draw_narration(g, W, H, nar_data, opts)
   layout.page_count = #pages
   layout.revealed_chars = revealed
   layout.total_chars = total_chars
-  layout.page_complete = (revealed >= total_chars)
+  layout.page_complete = is_complete
   layout.visible_lines = visible_lines
   layout.bg_color = bg
   layout.text_color = color

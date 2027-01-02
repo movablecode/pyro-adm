@@ -3,7 +3,6 @@
 -- ZERO game-specific character IDs, room IDs, object IDs, clip IDs, flag names, or localized strings:
 -- the game supplies configuration data via `inst:configure_dialog_chain(cfg)`.
 
-local actor_mod = require("modules.actor")
 local autonomy_mod = require("modules.autonomy")
 local presentation_mod = require("modules.presentation")
 local talk_mouth_mod = require("modules.talk_mouth")
@@ -611,7 +610,18 @@ function M.play_lines(inst, lines, speaker, on_done, cfg)
       local spk = item.speaker
       local txt = item.text
       local is_nar = is_narration_speaker(pres, spk)
-      local rem = is_nar and nil or line_duration(pres, txt)
+      local rem
+      if is_nar or item.timeout == false then
+        rem = nil
+      elseif item.timeout ~= nil then
+        rem = item.timeout
+      elseif item.auto_advance ~= nil then
+        rem = (item.auto_advance ~= false) and line_duration(pres, txt) or nil
+      elseif inst and inst.dialog_auto_advance == false then
+        rem = nil
+      else
+        rem = line_duration(pres, txt)
+      end
       if not is_nar and not hold_started and #participants > 0 then
         begin_dialog_hold(inst, participants)
         hold_started = true
@@ -763,7 +773,18 @@ function M.play_talk_node_now(inst, npc_id, node_id, cfg)
           end
         end
         local is_nar = is_narration_speaker(pres, spk)
-        local rem = is_nar and nil or line_duration(pres, txt)
+        local rem
+        if is_nar or (type(entry) == "table" and entry.timeout == false) then
+          rem = nil
+        elseif type(entry) == "table" and entry.timeout ~= nil then
+          rem = entry.timeout
+        elseif type(entry) == "table" and entry.auto_advance ~= nil then
+          rem = (entry.auto_advance ~= false) and line_duration(pres, txt) or nil
+        elseif inst and inst.dialog_auto_advance == false then
+          rem = nil
+        else
+          rem = line_duration(pres, txt)
+        end
         if not is_nar and act_who ~= spk then
           start_mouth(inst, spk, rem)
         end

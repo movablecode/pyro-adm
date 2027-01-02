@@ -3,9 +3,9 @@
 --
 -- Data schema (declared by game via inst:load_data({ characters = ... })):
 --   {
---     id = "npc_a",
+--     id = "hero",
 --     name = "...",
---     big_name = "NPC_A",    -- optional, defaults to id:upper()
+--     big_name = "HERO",     -- optional, defaults to id:upper()
 --     subtitle = "...",
 --     line = "...",
 --     card = "path/to/card.png",
@@ -30,7 +30,7 @@
 --     and left rounded band + badge + text (55 ms) enter with 30-60 ms parallax offsets.
 --   - Full-screen 1280x720 opaque background hides HUD, dock, and version text.
 --   - Never waits for input. Click or Space skips. Conversation callback fires right after exit/skip.
---   - Log "Characters" tab can re-view met cards via preview(inst, id) without altering flags or starting dialog.
+--   - Log "인물" tab can re-view met cards via preview(inst, id) without altering flags or starting dialog.
 
 local state_mod = require("modules.state")
 local presentation_mod = require("modules.presentation")
@@ -492,7 +492,7 @@ function M.new(opts)
     return true, "triggered"
   end
 
-  -- Re-view a character card without modifying flags.
+  -- Re-view a character card (from Log "인물" tab) without modifying flags.
   function ic:preview(inst, char_id, on_done)
     local entry = self:get(char_id)
     if not entry then
@@ -845,7 +845,7 @@ function M.new(opts)
     end
 
     -- 5. Skip hint at bottom-right inside the band (1x scale)
-    local hint = c.skip_hint or (inst and inst.intro_card_skip_hint) or "[Space / Click] Skip"
+    local hint = self_ref.skip_hint or "[Space / Click] Skip"
     if type(g.text) == "function" then
       local hw = presentation_mod.text_width(hint, 1, g)
       g.text(round(w - 28 - hw + L.text_dx), band_bottom - line_thick - 22, hint, hint_col, { scale = 1 })
@@ -874,7 +874,7 @@ function M.new(opts)
         if L.phase ~= "lead" then
           g.sprite(sp, round(L.pic_dx or L.band_dx or 0), 0, { sx = w / sw, sy = h / sh })
           if self.baked_skip_hint ~= false and type(g.text) == "function" then
-            local hint = self.skip_hint or "Space"
+            local hint = self.skip_hint or "[Space / Click] Skip"
             g.text(w - 24 - presentation_mod.text_width(hint, 1, g), h - 28, hint, mix_hex(panel_base, text_col, 0.6), { scale = 1 })
           end
         end
@@ -1079,7 +1079,7 @@ function M.new(opts)
     end
 
     -- Subtle skip hint at strictly 1x scale (bottom-left)
-    local hint = c.skip_hint or (inst and inst.intro_card_skip_hint) or "[Space / Click] Skip"
+    local hint = self.skip_hint or "[Space / Click] Skip"
     if type(g.text) == "function" then
       g.text(28, h - 34, hint, hint_col, { scale = 1 })
     end

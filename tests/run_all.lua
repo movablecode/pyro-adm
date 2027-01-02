@@ -1464,6 +1464,64 @@ test("radial menu: UTF-8 wrap, outward push, screen clamp, and taller-box hit te
   end
 end)
 
+test("dialog_auto_advance: default true, game-level false, load_data pack, per-step wins", function()
+  -- 1) Default: auto-advance ON
+  local inst_on = adm.new({})
+  assert_eq(inst_on.dialog_auto_advance, true, "default dialog_auto_advance should be true")
+  inst_on.dialog:say("hero", "Hello world")
+  assert(type(inst_on.dialog.current_line.timeout) == "number" and inst_on.dialog.current_line.timeout >= 1.5,
+    "default should assign auto-advance timeout")
+  inst_on.dialog:update(10.0)
+  assert_eq(inst_on.dialog.active, false, "default dialog should auto-advance after timeout")
+
+  -- Per-step auto_advance=false and timeout=false override default true
+  inst_on.dialog:say("hero", "Stay here", { auto_advance = false })
+  assert_eq(inst_on.dialog.current_line.timeout, nil, "step auto_advance=false overrides game default")
+  inst_on.dialog:update(10.0)
+  assert_eq(inst_on.dialog.active, true, "line with step auto_advance=false stays open")
+  inst_on.dialog:advance()
+  assert_eq(inst_on.dialog.active, false, "manual advance closes line")
+
+  inst_on.dialog:say("hero", "Stay here too", { timeout = false })
+  assert_eq(inst_on.dialog.current_line.timeout, nil, "step timeout=false overrides game default")
+
+  -- 2) Game-level false via adm.new({ dialog_auto_advance = false })
+  local inst_off = adm.new({ dialog_auto_advance = false })
+  assert_eq(inst_off.dialog_auto_advance, false, "dialog_auto_advance=false should be stored")
+  inst_off.dialog:say("hero", "Wait for click")
+  assert_eq(inst_off.dialog.current_line.timeout, nil, "dialog_auto_advance=false sets timeout=nil")
+  inst_off.dialog:update(10.0)
+  assert_eq(inst_off.dialog.active, true, "line must stay open until player advances")
+  inst_off.dialog:advance()
+  assert_eq(inst_off.dialog.active, false, "manual advance closes line")
+
+  -- Per-step auto_advance=true and explicit timeout win over game-level false
+  inst_off.dialog:say("hero", "Auto this one", { auto_advance = true })
+  assert(type(inst_off.dialog.current_line.timeout) == "number" and inst_off.dialog.current_line.timeout >= 1.5,
+    "step auto_advance=true overrides game-level false")
+  inst_off.dialog:update(10.0)
+  assert_eq(inst_off.dialog.active, false, "line with step auto_advance=true auto-advances")
+
+  inst_off.dialog:say("hero", "Timed line", { timeout = 0.5 })
+  assert_eq(inst_off.dialog.current_line.timeout, 0.5, "step timeout overrides game-level false")
+  inst_off.dialog:update(0.6)
+  assert_eq(inst_off.dialog.active, false, "line with explicit step timeout auto-advances")
+
+  -- 3) Game-level false via load_data({ pack = { dialog_auto_advance = false } })
+  local inst_pack = adm.new({})
+  assert_eq(inst_pack.dialog_auto_advance, true)
+  local ok_ld = inst_pack:load_data({
+    pack = { id = "t", player_id = "hero", start_room = "r1", dialog_auto_advance = false },
+    rooms = { id = "r1", width = 640, height = 360 },
+    actors = { hero = { id = "hero", x = 100, y = 200 } },
+    scripts = {},
+  })
+  assert_eq(ok_ld, true, "load_data succeeds")
+  assert_eq(inst_pack.dialog_auto_advance, false, "pack.dialog_auto_advance=false applied")
+  inst_pack.dialog:say("hero", "Wait from pack")
+  assert_eq(inst_pack.dialog.current_line.timeout, nil, "pack option sets timeout=nil")
+end)
+
 for _, extra in ipairs({
   "tests/test_slider.lua",
   "tests/test_talk_turn.lua",

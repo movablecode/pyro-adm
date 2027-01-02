@@ -110,10 +110,8 @@ local function lookup_line(text_tbl, line_id)
   return nil, "invalid text entry for line id: " .. tostring(line_id)
 end
 
-local presentation_mod = require("modules.presentation")
-
 local function is_narration_speaker(spk)
-  return presentation_mod.is_narration(spk)
+  return spk == "지문" or spk == "narration"
 end
 
 local function resolve_id_list(ids, text_tbl)

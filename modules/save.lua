@@ -209,23 +209,42 @@ function M.decode_json(s)
   return val
 end
 
-local ensured_dirs = {}
+-- Cross-platform text file I/O: uses pyro.fs when available (write_text creates
+-- parent directories natively with zero process spawn), falling back to plain
+-- io.open for headless checks without any shell calls.
+function M.write_text(path, content)
+  if type(path) ~= "string" or path == "" then return false, "empty_path" end
+  local data = tostring(content or "")
+  if pyro and pyro.fs and type(pyro.fs.write_text) == "function" then
+    local ok, err = pyro.fs.write_text(path, data)
+    if ok == false then return false, tostring(err or "write_failed") end
+    return true, nil
+  end
+  local f, err = io.open(path, "w")
+  if not f then return false, tostring(err) end
+  local ok_w, err_w = f:write(data)
+  f:close()
+  if not ok_w then return false, tostring(err_w) end
+  return true, nil
+end
+
+function M.read_text(path)
+  if type(path) ~= "string" or path == "" then return nil, "empty_path" end
+  if pyro and pyro.fs and type(pyro.fs.read_text) == "function" then
+    local content = pyro.fs.read_text(path)
+    if type(content) == "string" then return content, nil end
+    return nil, "not_found"
+  end
+  local f, err = io.open(path, "r")
+  if not f then return nil, tostring(err) end
+  local content = f:read("*a")
+  f:close()
+  return content, nil
+end
 
 function M.ensure_dir(dir)
   if type(dir) ~= "string" or dir == "" then return false end
-  if ensured_dirs[dir] then return true end
-  if not (os and type(os.execute) == "function") then return false end
-  local sep = package and package.config and package.config:sub(1, 1) or "/"
-  local res
-  if sep == "\\" then
-    local win_dir = dir:gsub("/", "\\")
-    res = os.execute('if not exist "' .. win_dir .. '" mkdir "' .. win_dir .. '" 2>nul')
-  else
-    res = os.execute('mkdir -p "' .. dir .. '" 2>/dev/null')
-  end
-  if res == true or res == 0 then
-    ensured_dirs[dir] = true
-  end
+  -- No shell / process spawn: pyro.fs.write_text creates parent directories natively.
   return true
 end
 
@@ -247,20 +266,43 @@ function M.snapshot(inst, meta)
   local blocked_counts = shallow_copy(inst._exit_blocked_count)
   local hotspot_looks = shallow_copy(inst.hotspot_looks)
   local door_uses = shallow_copy(inst.door_uses)
+  local door_frames = shallow_copy(inst.door_frames)
+  local dialog_history = nil
+  if inst.dialog and type(inst.dialog.history) == "table" and #inst.dialog.history > 0 then
+    dialog_history = {}
+    for i, entry in ipairs(inst.dialog.history) do
+      if type(entry) == "table" then
+        dialog_history[i] = shallow_copy(entry)
+      end
+    end
+  end
+  local autonomy_state = nil
+  if inst.autonomy then
+    autonomy_state = {
+      clock = inst.autonomy.clock or 0,
+      last_object_visit = shallow_copy(inst.autonomy.last_object_visit),
+      last_room_line_t = inst.autonomy.last_room_line_t,
+      line_bags = shallow_copy(inst.autonomy.line_bags),
+    }
+  end
   local now_str = (os and type(os.date) == "function") and os.date("%Y-%m-%d %H:%M") or ""
   local now_ts = (os and type(os.time) == "function") and os.time() or 0
   return {
-    version = 1,
+    version = 2,
     room_id = inst.room and inst.room.id or nil,
     room_title = (meta and meta.room_title) or (inst.room and (inst.room.title or inst.room.id)) or "",
     saved_at = (meta and meta.saved_at) or now_str,
     timestamp = (meta and meta.timestamp) or now_ts,
+    game_uptime_s = inst.game_uptime_s or 0,
     actors = actors,
     flags = flags,
     inventory = inv,
     exit_blocked_count = blocked_counts,
     hotspot_looks = hotspot_looks,
     door_uses = door_uses,
+    door_frames = door_frames,
+    dialog_history = dialog_history,
+    autonomy = autonomy_state,
     world_state = (inst.world_state and type(inst.world_state.export_state) == "function") and inst.world_state:export_state() or nil,
     modal_play = (inst.modal_play and type(inst.modal_play.export_state) == "function") and inst.modal_play:export_state() or nil,
   }
@@ -287,11 +329,29 @@ function M.restore(inst, snap)
   if inst.cutscene and type(inst.cutscene.cancel) == "function" then
     inst.cutscene:cancel()
   end
+  -- Restore data state BEFORE start_room so on_enter_room hooks see the loaded flags/inventory.
+  inst.flags = shallow_copy(snap.flags)
+  inst.inventory = {}
+  if snap.inventory then
+    for i, item in ipairs(snap.inventory) do
+      inst.inventory[i] = item
+    end
+  end
+  inst._exit_blocked_count = shallow_copy(snap.exit_blocked_count)
+  if inst.hotspot_looks ~= nil or snap.hotspot_looks ~= nil then
+    inst.hotspot_looks = shallow_copy(snap.hotspot_looks)
+  end
+  if inst.door_uses ~= nil or snap.door_uses ~= nil then
+    inst.door_uses = shallow_copy(snap.door_uses)
+  end
   if inst.world_state and type(inst.world_state.import_state) == "function" and snap.world_state ~= nil then
     inst.world_state:import_state(snap.world_state)
   end
+  if inst.modal_play and type(inst.modal_play.import_state) == "function" and snap.modal_play ~= nil then
+    inst.modal_play:import_state(snap.modal_play)
+  end
   if inst.rooms and inst.rooms[snap.room_id] then
-    inst:start_room(snap.room_id)
+    inst:start_room(snap.room_id, { skip_sync = (snap.world_state ~= nil) })
   end
   if snap.actors then
     for id, st in pairs(snap.actors) do
@@ -309,49 +369,52 @@ function M.restore(inst, snap)
       end
     end
   end
-  inst.flags = shallow_copy(snap.flags)
-  inst.inventory = {}
-  if snap.inventory then
-    for i, item in ipairs(snap.inventory) do
-      inst.inventory[i] = item
+  -- Restore door frames after start_room (on_enter_room resets them to 0).
+  if snap.door_frames and inst.door_frames then
+    for did, df in pairs(snap.door_frames) do
+      inst.door_frames[did] = df
     end
   end
-  inst._exit_blocked_count = shallow_copy(snap.exit_blocked_count)
-  if inst.hotspot_looks ~= nil or snap.hotspot_looks ~= nil then
-    inst.hotspot_looks = shallow_copy(snap.hotspot_looks)
+  if inst.dialog and type(snap.dialog_history) == "table" then
+    inst.dialog.history = {}
+    for i, entry in ipairs(snap.dialog_history) do
+      if type(entry) == "table" then
+        inst.dialog.history[i] = shallow_copy(entry)
+      end
+    end
   end
-  if inst.door_uses ~= nil or snap.door_uses ~= nil then
-    inst.door_uses = shallow_copy(snap.door_uses)
+  if inst.autonomy and type(snap.autonomy) == "table" then
+    inst.autonomy.clock = tonumber(snap.autonomy.clock) or inst.autonomy.clock
+    if type(snap.autonomy.last_object_visit) == "table" then
+      inst.autonomy.last_object_visit = shallow_copy(snap.autonomy.last_object_visit)
+    end
+    inst.autonomy.last_room_line_t = snap.autonomy.last_room_line_t
+    if type(snap.autonomy.line_bags) == "table" then
+      inst.autonomy.line_bags = shallow_copy(snap.autonomy.line_bags)
+    end
+  end
+  if snap.game_uptime_s ~= nil then
+    inst.game_uptime_s = tonumber(snap.game_uptime_s) or 0
   end
   if inst.inventory_drawer and type(inst.inventory_drawer.reset_ui) == "function" then
     inst.inventory_drawer:reset_ui()
-  end
-  if inst.modal_play and type(inst.modal_play.import_state) == "function" and snap.modal_play ~= nil then
-    inst.modal_play:import_state(snap.modal_play)
   end
   return true
 end
 
 function M.save_to_file(inst, path, meta)
   if not path or path == "" then return false, "empty_path" end
-  local dir = path:match("^(.*)[/\\][^/\\]+$")
-  if dir then M.ensure_dir(dir) end
   local snap = M.snapshot(inst, meta)
   local encoded = M.encode_json(snap)
-  local f, err = io.open(path, "w")
-  if not f then return false, tostring(err) end
-  local ok_w, err_w = f:write(encoded .. "\n")
-  f:close()
+  local ok_w, err_w = M.write_text(path, encoded .. "\n")
   if not ok_w then return false, tostring(err_w) end
   return true, snap
 end
 
 function M.read_file(path)
   if not path or path == "" then return nil, "empty_path" end
-  local f, err = io.open(path, "r")
-  if not f then return nil, tostring(err) end
-  local content = f:read("*a")
-  f:close()
+  local content, err = M.read_text(path)
+  if not content then return nil, tostring(err) end
   local snap, dec_err = M.decode_json(content)
   if not snap then return nil, tostring(dec_err) end
   return snap
