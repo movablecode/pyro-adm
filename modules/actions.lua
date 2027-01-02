@@ -69,11 +69,18 @@ local function dist_to_polygon_edge(px, py, poly)
   return best
 end
 
-local function point_ok(px, py, room, eps)
+local function point_ok(px, py, room, eps, extra_obstacles)
   if not room then return true end
   if room.obstacles then
     for _, ob in ipairs(room.obstacles) do
-      if world.point_in_rect(px, py, ob) then
+      if world.point_in_obstacle(px, py, ob) then
+        return false
+      end
+    end
+  end
+  if extra_obstacles then
+    for _, ob in ipairs(extra_obstacles) do
+      if world.point_in_obstacle(px, py, ob) then
         return false
       end
     end
@@ -87,11 +94,11 @@ local function point_ok(px, py, room, eps)
   return true
 end
 
-local function segment_ok(ax, ay, bx, by, room)
-  if not room or (not room.walk_area and (not room.obstacles or #room.obstacles == 0)) then
+local function segment_ok(ax, ay, bx, by, room, extra_obstacles)
+  if not room or (not room.walk_area and (not room.obstacles or #room.obstacles == 0) and (not extra_obstacles or #extra_obstacles == 0)) then
     return true
   end
-  if not point_ok(ax, ay, room, 0.5) or not point_ok(bx, by, room, 0.5) then
+  if not point_ok(ax, ay, room, 0.5, extra_obstacles) or not point_ok(bx, by, room, 0.5, extra_obstacles) then
     return false
   end
   local dx, dy = bx - ax, by - ay
@@ -100,7 +107,7 @@ local function segment_ok(ax, ay, bx, by, room)
   local n = math.max(2, math.ceil(len / step))
   for i = 1, n - 1 do
     local t = i / n
-    if not point_ok(ax + dx * t, ay + dy * t, room, 0.5) then
+    if not point_ok(ax + dx * t, ay + dy * t, room, 0.5, extra_obstacles) then
       return false
     end
   end
@@ -108,7 +115,7 @@ local function segment_ok(ax, ay, bx, by, room)
 end
 
 -- Greedy line-of-sight smoothing for multi-waypoint A* paths to prevent tiny oscillating legs.
-local function smooth_path(sx, sy, path, room)
+local function smooth_path(sx, sy, path, room, extra_obstacles)
   if not path or #path <= 1 then return path end
   local out = {}
   local cx, cy = sx, sy
@@ -116,7 +123,7 @@ local function smooth_path(sx, sy, path, room)
   while idx <= #path do
     local furthest = idx
     for j = #path, idx + 1, -1 do
-      if segment_ok(cx, cy, path[j].x, path[j].y, room) then
+      if segment_ok(cx, cy, path[j].x, path[j].y, room, extra_obstacles) then
         furthest = j
         break
       end
@@ -201,7 +208,7 @@ end
 -- shortest leg (screen px) worth its own walk clip
 local MIN_CLIP_LEG = 110
 
-local function plan_segment_pair(sx, sy, tx, ty, dirs, room, last_dir)
+local function plan_segment_pair(sx, sy, tx, ty, dirs, room, last_dir, extra_obstacles)
   local dx, dy = tx - sx, ty - sy
   local dist = math.sqrt(dx * dx + dy * dy)
   if dist <= ARRIVE_TOL then
@@ -217,7 +224,7 @@ local function plan_segment_pair(sx, sy, tx, ty, dirs, room, last_dir)
       local ex = dx - t * d.ux
       local ey = dy - t * d.uy
       local err = math.sqrt(ex * ex + ey * ey)
-      if err <= ARRIVE_TOL and err < best_1_err and segment_ok(sx, sy, tx, ty, room) then
+      if err <= ARRIVE_TOL and err < best_1_err and segment_ok(sx, sy, tx, ty, room, extra_obstacles) then
         best_1_err = err
         best_1 = d
       end
@@ -260,7 +267,7 @@ local function plan_segment_pair(sx, sy, tx, ty, dirs, room, last_dir)
               if math.min(t1, t2) < math.max(MIN_SEG_LEN, MIN_CLIP_LEG) then
                 local d = (t1 >= t2) and d1 or d2
                 plan = { { x = tx, y = ty, dir = d.dir, ux = dx / dist, uy = dy / dist, slide = true } }
-                valid = segment_ok(sx, sy, tx, ty, room)
+                valid = segment_ok(sx, sy, tx, ty, room, extra_obstacles)
               else
                 local mx = sx + t1 * d1.ux
                 local my = sy + t1 * d1.uy
@@ -268,7 +275,7 @@ local function plan_segment_pair(sx, sy, tx, ty, dirs, room, last_dir)
                   { x = mx, y = my, dir = d1.dir, ux = d1.ux, uy = d1.uy },
                   { x = tx, y = ty, dir = d2.dir, ux = d2.ux, uy = d2.uy },
                 }
-                valid = segment_ok(sx, sy, mx, my, room) and segment_ok(mx, my, tx, ty, room)
+                valid = segment_ok(sx, sy, mx, my, room, extra_obstacles) and segment_ok(mx, my, tx, ty, room, extra_obstacles)
               end
               if valid and cost < best_cost then
                 best_cost = cost
@@ -298,28 +305,37 @@ local function plan_segment_pair(sx, sy, tx, ty, dirs, room, last_dir)
   return { { x = tx, y = ty, dir = sdir, ux = dx / dist, uy = dy / dist, slide = true } }
 end
 
-function M.plan_walk(actor, tx, ty, room, start_dir)
-  local path = world.find_path(actor.x, actor.y, tx, ty, room, room and room.cell_size or 20)
+function M.plan_walk(actor, tx, ty, room, start_dir, actors)
+  local footprints = world.collect_actor_footprints(actors, actor, room)
+  local cell_size = room and room.cell_size or 20
+  local path, found = world.find_path(actor.x, actor.y, tx, ty, room, cell_size, footprints)
+  local fallback = false
+  local active_obs = footprints
+  if not found and footprints then
+    fallback = true
+    active_obs = nil
+    path = world.find_path(actor.x, actor.y, tx, ty, room, cell_size)
+  end
   local final = path[#path] or { x = tx, y = ty }
   if #path == 0 then
-    return { path = path, final = final, waypoints = nil, first_dir = nil, empty = true, arrived = false }
+    return { path = path, final = final, waypoints = nil, first_dir = nil, empty = true, arrived = false, fallback = fallback }
   end
   local wp0 = path[1]
   local dx0, dy0 = wp0.x - actor.x, wp0.y - actor.y
   if #path == 1 and dx0 * dx0 + dy0 * dy0 <= ARRIVE_TOL * ARRIVE_TOL then
-    return { path = path, final = wp0, waypoints = nil, first_dir = nil, empty = false, arrived = true }
+    return { path = path, final = wp0, waypoints = nil, first_dir = nil, empty = false, arrived = true, fallback = fallback }
   end
 
   local initial_dir = start_dir or actor.dir
   local dirs, has_measured = collect_walk_dirs(actor)
   local waypoints
   if has_measured then
-    local smoothed = smooth_path(actor.x, actor.y, path, room)
+    local smoothed = smooth_path(actor.x, actor.y, path, room, active_obs)
     local planned = {}
     local cx, cy = actor.x, actor.y
     local last_dir = initial_dir
     for _, raw_wp in ipairs(smoothed) do
-      local segs = plan_segment_pair(cx, cy, raw_wp.x, raw_wp.y, dirs, room, last_dir)
+      local segs = plan_segment_pair(cx, cy, raw_wp.x, raw_wp.y, dirs, room, last_dir, active_obs)
       for _, s in ipairs(segs) do
         planned[#planned + 1] = s
         if s.dir then last_dir = s.dir end
@@ -334,7 +350,7 @@ function M.plan_walk(actor, tx, ty, room, start_dir)
       local len = math.sqrt((w.x - px) ^ 2 + (w.y - py) ^ 2)
       local tx2, ty2 = nx.x - px, nx.y - py
       local d2 = math.sqrt(tx2 * tx2 + ty2 * ty2)
-      if len < MIN_CLIP_LEG and d2 > ARRIVE_TOL and segment_ok(px, py, nx.x, nx.y, room) then
+      if len < MIN_CLIP_LEG and d2 > ARRIVE_TOL and segment_ok(px, py, nx.x, nx.y, room, active_obs) then
         planned[i + 1] = { x = nx.x, y = nx.y, dir = nx.dir, ux = tx2 / d2, uy = ty2 / d2, slide = true }
         table.remove(planned, i)
       else
@@ -344,13 +360,13 @@ function M.plan_walk(actor, tx, ty, room, start_dir)
     end
     waypoints = planned
   else
-    waypoints = path
+    waypoints = smooth_path(actor.x, actor.y, path, room, active_obs)
   end
 
   local wp = waypoints[1]
   local dx, dy = wp.x - actor.x, wp.y - actor.y
   local first_dir = wp.dir or actor_mod.dir_from_delta(dx, dy, initial_dir)
-  return { path = path, final = final, waypoints = waypoints, first_dir = first_dir, empty = false, arrived = false }
+  return { path = path, final = final, waypoints = waypoints, first_dir = first_dir, empty = false, arrived = false, fallback = fallback }
 end
 
 -- Data-driven start/stop lookup: returns { start_clip, stop_clip, flip_x } or nil
@@ -529,6 +545,13 @@ local function pick_turn_to_walk_frame(actor, turn_key, walk_dir)
 end
 
 function M.walk(actor, tx, ty)
+  local function clear_fast(self)
+    if self.fast_walk then
+      self.fast_walk = false
+      self.speed_mult = 1.0
+      actor.override_speed = nil
+    end
+  end
   return {
     kind = "walk",
     category = "body",
@@ -538,6 +561,16 @@ function M.walk(actor, tx, ty)
     ss_plan = nil,
     loop_frames_done = 0,
     pending_switch = nil,
+    fast_walk = false,
+    speed_mult = 1.0,
+    set_fast = function(self, factor)
+      local f = tonumber(factor) or 1.6
+      if f < 1.0 then f = 1.0 end
+      self.fast_walk = true
+      self.speed_mult = f
+      actor.override_speed = f
+      return true
+    end,
     start = function(self, ctx)
       local room = ctx.room
       self.room = room
@@ -548,18 +581,42 @@ function M.walk(actor, tx, ty)
       local last_turn = actor.last_turn_key
       actor.last_turn_key = nil
 
-      local plan = M.plan_walk(actor, tx, ty, room, actor.dir)
+      local plan = M.plan_walk(actor, tx, ty, room, actor.dir, ctx and ctx.actors)
       self.tx, self.ty = plan.final.x, plan.final.y
+      if plan.fallback then
+        local log_set = ctx and ctx._walk_fallback_logged
+        if ctx and not log_set then
+          log_set = {}
+          ctx._walk_fallback_logged = log_set
+        end
+        local key = tostring(actor.id) .. "@" .. tostring(room and room.id or "?")
+        if not log_set or not log_set[key] then
+          if log_set then log_set[key] = true end
+          if ctx and ctx.dbg then
+            ctx.dbg:info(string.format(
+              "[walk] no route around standing actors for %s -> (%d,%d); falling back to straight path",
+              tostring(actor.id), math.floor(plan.final.x), math.floor(plan.final.y)
+            ))
+          end
+        end
+      end
       if plan.empty then
         self.waypoints = nil
+        clear_fast(self)
         actor:set_state("idle")
         return "done"
       end
       if plan.arrived then
         actor.x, actor.y = plan.final.x, plan.final.y
         self.waypoints = nil
+        clear_fast(self)
         actor:set_state("idle")
         return "done"
+      end
+      if self.fast_walk then
+        actor.override_speed = self.speed_mult or 1.6
+      else
+        actor.override_speed = nil
       end
       self.waypoints = plan.waypoints
       local first_dir = plan.first_dir
@@ -597,6 +654,7 @@ function M.walk(actor, tx, ty)
     end,
     update = function(self, dt)
       if not self.waypoints or #self.waypoints == 0 then
+        clear_fast(self)
         actor:clear_override()
         actor:set_state("idle")
         return "done"
@@ -659,6 +717,7 @@ function M.walk(actor, tx, ty)
         end
         if actor.override_done then
           local final_dir = self.ss_plan.dir or wp.dir or actor.dir
+          clear_fast(self)
           actor:clear_override()
           actor.x, actor.y = wp.x, wp.y
           self.waypoints = nil
@@ -733,6 +792,7 @@ function M.walk(actor, tx, ty)
                 if #self.waypoints == 0 then
                   self.waypoints = nil
                   self.pending_switch = nil
+                  clear_fast(self)
                   actor:set_state("idle", stop_idle_dir(actor, wp.dir or actor_mod.dir_from_delta(dx, dy, actor.dir)))
                   return "done"
                 end
@@ -791,7 +851,7 @@ function M.walk(actor, tx, ty)
           and type(actor.speed_cm_s) == "number" and actor.speed_cm_s > 0
           and scale_cfg and scale_cfg.camera then
         -- 3. Camera-model depth walk: advance floor z in cm/s and convert z -> y
-        local dz = (actor.dir == "front" and -1 or 1) * actor.speed_cm_s * dt
+        local dz = (actor.dir == "front" and -1 or 1) * actor.speed_cm_s * dt * (self.speed_mult or 1.0)
         local y1 = projection.step_z_to_y(actor.y, dz, scale_cfg.camera)
         local rem_y = wp.y - actor.y
         local arrived = (not y1)
@@ -803,6 +863,7 @@ function M.walk(actor, tx, ty)
           table.remove(self.waypoints, 1)
           if #self.waypoints == 0 then
             self.waypoints = nil
+            clear_fast(self)
             actor:set_state("idle", stop_idle_dir(actor, wp.dir or actor_mod.dir_from_delta(dx, dy, actor.dir)))
             return "done"
           end
@@ -817,13 +878,14 @@ function M.walk(actor, tx, ty)
         return "running"
       else
         -- 4. Speed-based fallback for legacy actors
-        step = actor.speed * dt
+        step = actor.speed * dt * (self.speed_mult or 1.0)
       end
       if dist <= step or (not (type(move_cm) == "table" and #move_cm > 0) and dist <= 2) then
         actor.x, actor.y = wp.x, wp.y
         table.remove(self.waypoints, 1)
         if #self.waypoints == 0 then
           self.waypoints = nil
+          clear_fast(self)
           actor:set_state("idle", stop_idle_dir(actor, wp.dir or actor_mod.dir_from_delta(dx, dy, actor.dir)))
           return "done"
         end
@@ -841,6 +903,7 @@ function M.walk(actor, tx, ty)
       self.waypoints = nil
       self.ss_plan = nil
       self.pending_switch = nil
+      clear_fast(self)
       actor:clear_override()
       actor:set_state("idle", stop_idle_dir(actor, actor.dir))
     end,
@@ -901,8 +964,12 @@ function M.run_script(script_id, kind_label)
       return "running"
     end,
     cancel = function(self, ctx)
-      if ctx and ctx.dialog and ctx.dialog.active then
-        ctx.dialog:finish()
+      if ctx and ctx.dialog then
+        if type(ctx.dialog.cancel) == "function" then
+          ctx.dialog:cancel()
+        elseif ctx.dialog.active then
+          ctx.dialog:finish()
+        end
       end
     end,
   }
@@ -911,5 +978,164 @@ end
 function M.look(script_id) return M.run_script(script_id, "look") end
 function M.talk(script_id) return M.run_script(script_id, "talk") end
 function M.use(script_id)  return M.run_script(script_id, "use")  end
+
+--- One-shot action clip player (e.g. story motions like hand rub, bottle struggle, drink, tilt, leave).
+--- Plays `clip_id` once via `actor:set_override`, then clears override and returns to idle (or calls `on_done`).
+--- Fail-open when clip is missing so the story never hangs.
+function M.act(actor, clip_id, opts)
+  opts = opts or {}
+  local blocking = (opts.blocking == true)
+  local skippable = (opts.skippable ~= false)
+  local return_state = opts.return_state or "idle"
+  local return_dir = opts.return_dir
+
+  local act = {
+    kind = "act",
+    category = opts.category or "body",
+    clip_id = clip_id,
+    actor = actor,
+    blocking = blocking,
+    skippable = skippable,
+    uninterruptible = (opts.uninterruptible == true),
+    done_called = false,
+    skipped = false,
+    missing = false,
+    duration = 0,
+    started_at_dir = nil,
+  }
+
+  local function finish_once(ctx, status)
+    if act.done_called then return end
+    act.done_called = true
+    if ctx and ctx._active_act_action == act then
+      ctx._active_act_action = nil
+      ctx._active_act_blocking = false
+    end
+    if actor and actor.override_clip == clip_id then
+      actor:clear_override()
+    end
+    if actor and not opts.hold_end and not opts.hide_after then
+      local rdir = return_dir or act.started_at_dir or actor.dir
+      actor:set_state(return_state, rdir)
+    end
+    if actor and opts.hide_after then
+      actor.visible = false
+    end
+    if type(opts.on_done) == "function" then
+      opts.on_done(actor, status, act.skipped)
+    end
+  end
+
+  function act:skip(ctx)
+    if not self.skippable then return false end
+    self.skipped = true
+    self.state = "cancelled"
+    finish_once(ctx, "skipped")
+    return true
+  end
+
+  function act:start(ctx)
+    if not actor or type(clip_id) ~= "string" or clip_id == "" then
+      self.missing = true
+      finish_once(ctx, "failed")
+      return "failed"
+    end
+    if opts.face then
+      actor:set_state(actor.state, opts.face)
+    end
+    self.started_at_dir = actor.dir
+    local m = actor.motions and actor.motions[clip_id]
+    if not m then
+      self.missing = true
+      if ctx and ctx.dbg and type(ctx.dbg.warn) == "function" then
+        ctx.dbg:warn(string.format("[act] missing clip '%s' on actor '%s' (fail-open)", tostring(clip_id), tostring(actor.id)))
+      end
+      finish_once(ctx, "failed")
+      return "failed"
+    end
+    local frames = math.max(1, tonumber(m.frames) or 1)
+    local fps = math.max(1, tonumber(m.fps) or 12)
+    self.duration = frames / fps
+    self.timeout = tonumber(opts.timeout) or (self.duration + 0.35)
+    local fx = opts.flip_x
+    if fx == nil then
+      if m.flip_x == true then
+        fx = true
+      else
+        local _, clip_dir = actor_mod.parse_clip_id(clip_id)
+        if clip_dir and is_right_facing(clip_dir) then
+          fx = false
+        else
+          local cur_dir = actor_mod.normalize_dir(actor.dir) or actor.dir
+          if cur_dir and is_right_facing(cur_dir) then
+            if m.allow_flip == false or (m.flip_gives and m.flip_gives ~= cur_dir) then
+              if ctx and ctx.dbg and type(ctx.dbg.warn) == "function" then
+                ctx.dbg:warn(string.format(
+                  "[act] clip '%s' on actor '%s' cannot flip for dir '%s' (allow_flip=%s)",
+                  tostring(clip_id), tostring(actor.id), tostring(cur_dir), tostring(m.allow_flip)
+                ))
+              end
+              fx = false
+            else
+              fx = true
+            end
+          else
+            fx = false
+          end
+        end
+      end
+    else
+      fx = (fx == true)
+    end
+    local hold_end = (opts.hold_end == true) or (opts.hide_after == true)
+    local ok = actor:set_override(clip_id, fx, opts.start_frame or 1, hold_end)
+    if not ok then
+      self.missing = true
+      finish_once(ctx, "failed")
+      return "failed"
+    end
+    if ctx then
+      ctx._active_act_action = self
+      ctx._active_act_blocking = blocking
+      if ctx.dbg and type(ctx.dbg.info) == "function" then
+        ctx.dbg:info(string.format("[act] start actor=%s clip=%s dur=%.2fs blocking=%s", tostring(actor.id), tostring(clip_id), self.duration, tostring(blocking)))
+      end
+    end
+    return "running"
+  end
+
+  function act:update(_dt, ctx)
+    if self.done_called or self.skipped then
+      return "done"
+    end
+    if self.missing then
+      return "done"
+    end
+    -- Override cleared externally (e.g. walk/set_state interrupted it)
+    if actor.override_clip ~= clip_id then
+      finish_once(ctx, "interrupted")
+      return "done"
+    end
+    if actor.override_done then
+      finish_once(ctx, "done")
+      return "done"
+    end
+    if (self.elapsed or 0) >= self.duration then
+      finish_once(ctx, "done")
+      return "done"
+    end
+    return "running"
+  end
+
+  function act:finish(ctx, status)
+    finish_once(ctx, status)
+  end
+
+  function act:cancel(ctx)
+    finish_once(ctx, "cancelled")
+  end
+
+  return act
+end
 
 return M

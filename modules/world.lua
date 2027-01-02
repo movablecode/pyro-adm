@@ -70,15 +70,96 @@ local function point_in_rect(px, py, r)
   return px >= r.x and px <= r.x + r.w and py >= r.y and py <= r.y + r.h
 end
 
-M.point_in_rect = point_in_rect
+local function point_in_ellipse(px, py, e)
+  local rx, ry = e.rx or 0, e.ry or 0
+  if rx <= 0 or ry <= 0 then return false end
+  local dx = (px - e.x) / rx
+  local dy = (py - e.y) / ry
+  return (dx * dx + dy * dy) <= 1.0
+end
 
-function M.is_walkable(px, py, room)
+local function point_in_obstacle(px, py, ob)
+  if ob.kind == "ellipse" then
+    return point_in_ellipse(px, py, ob)
+  end
+  return point_in_rect(px, py, ob)
+end
+
+M.point_in_rect = point_in_rect
+M.point_in_ellipse = point_in_ellipse
+M.point_in_obstacle = point_in_obstacle
+
+-- Default standing character elliptical floor footprint at depth_scale = 1.0.
+-- Sized so sprite widths do not visibly overlap when passing at the same depth
+-- and so passing in front/behind uses a clear depth offset.
+-- Overridable per room via `room.walk_around = { footprint_rx, footprint_ry, prefer_depth, depth_bias }`
+-- or per actor via `actor.footprint_rx` / `actor.footprint_ry` / `actor.footprint`.
+M.DEFAULT_FOOTPRINT_RX = 125
+M.DEFAULT_FOOTPRINT_RY = 48
+M.DEFAULT_DEPTH_PREFER = true
+M.DEFAULT_DEPTH_BIAS = 0.65
+
+function M.is_actor_standing(a)
+  if not a then return false end
+  if a.visible == false or a.hidden == true then return false end
+  return a.state ~= "walk"
+end
+
+function M.actor_footprint(a, room)
+  if not a or a.footprint == false then return nil end
+  local scale = (room and room.scale) and M.depth_scale(a.y, room.scale) or 1.0
+  local wa = room and type(room.walk_around) == "table" and room.walk_around or nil
+  local base_rx = (type(a.footprint) == "table" and tonumber(a.footprint.rx))
+    or tonumber(a.footprint_rx)
+    or (wa and tonumber(wa.footprint_rx))
+    or M.DEFAULT_FOOTPRINT_RX
+  local base_ry = (type(a.footprint) == "table" and tonumber(a.footprint.ry))
+    or tonumber(a.footprint_ry)
+    or (wa and tonumber(wa.footprint_ry))
+    or M.DEFAULT_FOOTPRINT_RY
+  local rx = base_rx * scale
+  local ry = base_ry * scale
+  if rx <= 0 or ry <= 0 then return nil end
+  return {
+    kind = "ellipse",
+    id = a.id,
+    x = a.x,
+    y = a.y,
+    rx = rx,
+    ry = ry,
+  }
+end
+
+function M.collect_actor_footprints(actors, exclude_actor, room)
+  if type(actors) ~= "table" then return nil end
+  local out = nil
+  local ex_id = exclude_actor and exclude_actor.id
+  for _, a in pairs(actors) do
+    if a ~= exclude_actor and (not ex_id or a.id ~= ex_id) and M.is_actor_standing(a) then
+      local fp = M.actor_footprint(a, room)
+      if fp then
+        if not out then out = {} end
+        out[#out + 1] = fp
+      end
+    end
+  end
+  return out
+end
+
+function M.is_walkable(px, py, room, extra_obstacles)
   if room and room.walk_area and not M.point_in_polygon(px, py, room.walk_area) then
     return false
   end
   if room and room.obstacles then
     for _, ob in ipairs(room.obstacles) do
-      if point_in_rect(px, py, ob) then
+      if point_in_obstacle(px, py, ob) then
+        return false
+      end
+    end
+  end
+  if extra_obstacles then
+    for _, ob in ipairs(extra_obstacles) do
+      if point_in_obstacle(px, py, ob) then
         return false
       end
     end
@@ -86,40 +167,68 @@ function M.is_walkable(px, py, room)
   return true
 end
 
-function M.clamp_to_walkable(px, py, room)
+local function push_out_candidates(cx, cy, ob)
+  local eps = 1.0
+  if ob.kind == "ellipse" then
+    local cands = {}
+    local rx, ry = ob.rx or 0, ob.ry or 0
+    if rx <= 0 or ry <= 0 then return cands end
+    local nx = (cx - ob.x) / rx
+    local ny = (cy - ob.y) / ry
+    local nlen = math.sqrt(nx * nx + ny * ny)
+    local pad = 1.06
+    if nlen > 1e-4 then
+      local ux, uy = nx / nlen, ny / nlen
+      cands[#cands + 1] = { ob.x + ux * (rx * pad + eps), ob.y + uy * (ry * pad + eps) }
+    end
+    cands[#cands + 1] = { ob.x - (rx * pad + eps), ob.y }
+    cands[#cands + 1] = { ob.x + (rx * pad + eps), ob.y }
+    cands[#cands + 1] = { ob.x, ob.y - (ry * pad + eps) }
+    cands[#cands + 1] = { ob.x, ob.y + (ry * pad + eps) }
+    return cands
+  end
+  return {
+    { ob.x - eps, cy },
+    { ob.x + ob.w + eps, cy },
+    { cx, ob.y - eps },
+    { cx, ob.y + ob.h + eps },
+  }
+end
+
+function M.clamp_to_walkable(px, py, room, extra_obstacles)
   if not room then return px, py end
-  if M.is_walkable(px, py, room) then return px, py end
+  if M.is_walkable(px, py, room, extra_obstacles) then return px, py end
   local cx, cy = px, py
   if room.walk_area and #room.walk_area >= 3 and not M.point_in_polygon(cx, cy, room.walk_area) then
     cx, cy = M.clamp_to_polygon(cx, cy, room.walk_area)
   end
-  if M.is_walkable(cx, cy, room) then return cx, cy end
-  -- If inside an obstacle, push out to the nearest walkable point just outside its boundary.
-  if room.obstacles and #room.obstacles > 0 then
+  if M.is_walkable(cx, cy, room, extra_obstacles) then return cx, cy end
+  -- If inside an obstacle or footprint, push out to the nearest walkable point just outside its boundary.
+  local has_obs = (room.obstacles and #room.obstacles > 0) or (extra_obstacles and #extra_obstacles > 0)
+  if has_obs then
     local inside_ob = false
-    local eps = 1.0
     local best_x, best_y, best_d2 = nil, nil, math.huge
-    for _, ob in ipairs(room.obstacles) do
-      if point_in_rect(cx, cy, ob) then
-        inside_ob = true
-        local candidates = {
-          { ob.x - eps, cy },
-          { ob.x + ob.w + eps, cy },
-          { cx, ob.y - eps },
-          { cx, ob.y + ob.h + eps },
-        }
-        for _, c in ipairs(candidates) do
-          local ox, oy = c[1], c[2]
-          if M.is_walkable(ox, oy, room) then
-            local d2 = (ox - px) * (ox - px) + (oy - py) * (oy - py)
-            if d2 < best_d2 then
-              best_d2 = d2
-              best_x, best_y = ox, oy
+    local function check_list(list)
+      if not list then return end
+      for _, ob in ipairs(list) do
+        if point_in_obstacle(cx, cy, ob) then
+          inside_ob = true
+          local candidates = push_out_candidates(cx, cy, ob)
+          for _, c in ipairs(candidates) do
+            local ox, oy = c[1], c[2]
+            if M.is_walkable(ox, oy, room, extra_obstacles) then
+              local d2 = (ox - px) * (ox - px) + (oy - py) * (oy - py)
+              if d2 < best_d2 then
+                best_d2 = d2
+                best_x, best_y = ox, oy
+              end
             end
           end
         end
       end
     end
+    check_list(room.obstacles)
+    check_list(extra_obstacles)
     if not inside_ob then
       return cx, cy
     end
@@ -132,7 +241,7 @@ function M.clamp_to_walkable(px, py, room)
         local ang = a * (math.pi * 2 / 16)
         local ox = cx + math.cos(ang) * r
         local oy = cy + math.sin(ang) * r
-        if M.is_walkable(ox, oy, room) then
+        if M.is_walkable(ox, oy, room, extra_obstacles) then
           return math.floor(ox + 0.5), math.floor(oy + 0.5)
         end
       end
@@ -145,11 +254,13 @@ local function cell_key(gx, gy)
   return gx * 10000 + gy
 end
 
---- 8-way grid A* pathfinder over `room.walk_area` minus `room.obstacles`.
-function M.find_path(sx, sy, tx, ty, room, cell_size)
-  local gx_world, gy_world = M.clamp_to_walkable(tx, ty, room)
-  if not room or not room.obstacles or #room.obstacles == 0 then
-    return { { x = gx_world, y = gy_world } }
+--- 8-way grid A* pathfinder over `room.walk_area` minus `room.obstacles` and optional `extra_obstacles`.
+--- Returns `path, found` where `found` is false if A* could not find a route and fell back to straight line.
+function M.find_path(sx, sy, tx, ty, room, cell_size, extra_obstacles)
+  local gx_world, gy_world = M.clamp_to_walkable(tx, ty, room, extra_obstacles)
+  local has_obs = room and ((room.obstacles and #room.obstacles > 0) or (extra_obstacles and #extra_obstacles > 0))
+  if not has_obs then
+    return { { x = gx_world, y = gy_world } }, true
   end
   cell_size = cell_size or 20
   local w = room.width or 1280
@@ -169,15 +280,33 @@ function M.find_path(sx, sy, tx, ty, room, cell_size)
   local sgx, sgy = to_grid(sx, sy)
   local tgx, tgy = to_grid(gx_world, gy_world)
 
-  local wx0, wy0 = to_world(tgx, tgy)
-  if not M.is_walkable(wx0, wy0, room) then
+  -- Ensure every small ellipse footprint blocks at least the grid cell containing its center.
+  local blocked_cells = nil
+  if extra_obstacles then
+    for _, ob in ipairs(extra_obstacles) do
+      if ob.kind == "ellipse" then
+        local ogx, ogy = to_grid(ob.x, ob.y)
+        if not blocked_cells then blocked_cells = {} end
+        blocked_cells[cell_key(ogx, ogy)] = true
+      end
+    end
+  end
+
+  local function cell_walkable(gx, gy)
+    if blocked_cells and blocked_cells[cell_key(gx, gy)] then
+      return false
+    end
+    local wx, wy = to_world(gx, gy)
+    return M.is_walkable(wx, wy, room, extra_obstacles)
+  end
+
+  if not cell_walkable(tgx, tgy) then
     local best_gx, best_gy, best_d = tgx, tgy, math.huge
     for dy = -2, 2 do
       for dx = -2, 2 do
         local ngx, ngy = tgx + dx, tgy + dy
         if ngx >= 0 and ngx < cols and ngy >= 0 and ngy < rows then
-          local wx, wy = to_world(ngx, ngy)
-          if M.is_walkable(wx, wy, room) then
+          if cell_walkable(ngx, ngy) then
             local d = dx * dx + dy * dy
             if d < best_d then
               best_d, best_gx, best_gy = d, ngx, ngy
@@ -190,7 +319,7 @@ function M.find_path(sx, sy, tx, ty, room, cell_size)
   end
 
   if sgx == tgx and sgy == tgy then
-    return { { x = gx_world, y = gy_world } }
+    return { { x = gx_world, y = gy_world } }, true
   end
 
   local open = { { gx = sgx, gy = sgy, g = 0, f = math.abs(tgx - sgx) + math.abs(tgy - sgy) } }
@@ -204,9 +333,37 @@ function M.find_path(sx, sy, tx, ty, room, cell_size)
     { 1, 1, 1.414 }, { -1, 1, 1.414 }, { 1, -1, 1.414 }, { -1, -1, 1.414 },
   }
 
+  -- Prefer passing standing actors with a clear depth offset (in front or behind)
+  -- when both sides of the floor polygon have room. Configurable via room.walk_around.
+  local wa = room and type(room.walk_around) == "table" and room.walk_around or nil
+  local prefer_depth = (wa == nil or wa.prefer_depth ~= false) and M.DEFAULT_DEPTH_PREFER
+  local depth_bias = (wa and tonumber(wa.depth_bias)) or M.DEFAULT_DEPTH_BIAS
+  local depth_penalty = 0
+  if prefer_depth and depth_bias > 0 and extra_obstacles and #extra_obstacles > 0 then
+    depth_penalty = depth_bias
+  end
+
+  local function cell_penalty(wx, wy)
+    if depth_penalty <= 0 then return 0 end
+    local pen = 0
+    for _, ob in ipairs(extra_obstacles) do
+      if ob.kind == "ellipse" and ob.rx > 0 and ob.ry > 0 then
+        local dx = math.abs(wx - ob.x)
+        local dy = math.abs(wy - ob.y)
+        -- Softly penalize cells near the same depth band directly alongside the blocker
+        -- so A* arcs smoothly in front/behind when there is floor room.
+        if dx < ob.rx * 1.45 and dy < ob.ry * 1.15 then
+          local t = (1 - dx / (ob.rx * 1.45)) * (1 - dy / (ob.ry * 1.15))
+          pen = pen + depth_penalty * t * 1.5
+        end
+      end
+    end
+    return pen
+  end
+
   local found_key = nil
   local iter = 0
-  while #open > 0 and iter < 4000 do
+  while #open > 0 and iter < 6000 do
     iter = iter + 1
     local best_i = 1
     for i = 2, #open do
@@ -226,10 +383,10 @@ function M.find_path(sx, sy, tx, ty, room, cell_size)
       if ngx >= 0 and ngx < cols and ngy >= 0 and ngy < rows then
         local nk = cell_key(ngx, ngy)
         if not closed[nk] then
-          local wx, wy = to_world(ngx, ngy)
           local is_goal = (ngx == tgx and ngy == tgy)
-          if is_goal or M.is_walkable(wx, wy, room) then
-            local ng = cur.g + d[3]
+          if is_goal or cell_walkable(ngx, ngy) then
+            local wx, wy = to_world(ngx, ngy)
+            local ng = cur.g + d[3] + (is_goal and 0 or cell_penalty(wx, wy))
             if not g_score[nk] or ng < g_score[nk] then
               came_from[nk] = { ck = ck, gx = cur.gx, gy = cur.gy }
               g_score[nk] = ng
@@ -246,7 +403,7 @@ function M.find_path(sx, sy, tx, ty, room, cell_size)
   end
 
   if not found_key then
-    return { { x = gx_world, y = gy_world } }
+    return { { x = gx_world, y = gy_world } }, false
   end
 
   local raw = {}
@@ -262,7 +419,7 @@ function M.find_path(sx, sy, tx, ty, room, cell_size)
   if #raw > 0 then
     raw[#raw] = { x = gx_world, y = gy_world }
   end
-  return raw
+  return raw, true
 end
 
 function M.new_room(def)
@@ -274,11 +431,15 @@ function M.new_room(def)
     width = def.width or 1280,
     height = def.height or 720,
     walk_area = def.walk_area,
+    walk_around = def.walk_around,
+    look_back_cm = def.look_back_cm, -- how much deeper an object must be to turn the back
     obstacles = def.obstacles or {},
     cell_size = def.cell_size,
     scale = def.scale,
     hotspots = def.hotspots or {},
     spawns = def.spawns or {},
+    exits = def.exits or {},
+    data = def.data,
   }
 end
 

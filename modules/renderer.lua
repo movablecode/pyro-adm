@@ -3,6 +3,8 @@
 
 local world = require("modules.world")
 local presentation_mod = require("modules.presentation")
+local state_mod = require("modules.state")
+local theme_mod = require("modules.theme")
 
 local M = {}
 
@@ -64,7 +66,18 @@ function M.capture_snapshot(inst)
     local _, m, flip_x = a:resolve_motion(a.state, a.dir)
     local l, t, w, h = a:bounds(s, m, flip_x)
     local frame_path = nil
-    if m and type(m.frame_paths) == "table" and #m.frame_paths > 0 then
+    local anim_path = nil
+    local anim_frame = nil
+    if m and type(m.apng) == "string" and m.apng ~= "" then
+      anim_path = m.apng
+      local total = math.max(1, tonumber(m.frames) or 1)
+      local fi = math.max(1, math.min(total, a.frame_index or 1))
+      if type(m.frame_indices) == "table" and m.frame_indices[fi] then
+        anim_frame = math.max(0, math.floor(m.frame_indices[fi]) - 1)
+      else
+        anim_frame = fi - 1
+      end
+    elseif m and type(m.frame_paths) == "table" and #m.frame_paths > 0 then
       local fi = math.max(1, math.min(#m.frame_paths, a.frame_index or 1))
       frame_path = m.frame_paths[fi]
     elseif m and m.path then
@@ -89,6 +102,8 @@ function M.capture_snapshot(inst)
       h = h,
       shadow = a.shadow,
       frame_path = frame_path,
+      apng = anim_path,
+      apng_frame = anim_frame,
       color = a.color,
     }
   end
@@ -126,10 +141,36 @@ function M.capture_snapshot(inst)
           text = cl.text,
           style = cl.style,
           color = cl.color,
+          is_narration = cl.is_narration,
+          narration = cl.narration and {
+            pages = cl.narration.pages,
+            page_index = cl.narration.page_index,
+            revealed_chars = cl.narration.revealed_chars,
+            page_complete = cl.narration.page_complete,
+            scale = cl.narration.scale,
+            line_h = cl.narration.line_h,
+            color = cl.narration.color,
+            bg_color = cl.narration.bg_color,
+            width = cl.narration.width,
+            text = cl.narration.text,
+          } or nil,
         } or nil,
         active_choices = ac,
         hovered_choice = inst.dialog.hovered_choice,
         choice_anchor = inst.dialog.choice_anchor,
+      }
+    end
+  end
+
+  local ambient_snap = nil
+  if inst.autonomy and type(inst.autonomy.ambient_lines) == "table" and #inst.autonomy.ambient_lines > 0 then
+    ambient_snap = {}
+    for i, ln in ipairs(inst.autonomy.ambient_lines) do
+      ambient_snap[i] = {
+        actor_id = ln.actor_id,
+        speaker = ln.speaker,
+        color = ln.color,
+        text = ln.text,
       }
     end
   end
@@ -143,6 +184,7 @@ function M.capture_snapshot(inst)
     player = player_snap,
     waypoints = waypoints,
     dialog = dialog_snap,
+    ambient_lines = ambient_snap,
   }
 end
 
@@ -150,6 +192,9 @@ function M.new(opts)
   opts = opts or {}
   local r = {
     sprite_cache = {},
+    sprite_size = {},
+    anim_cache = {},
+    anim_meta = {},
     show_debug = (opts.show_debug ~= false),
     show_hud = (opts.show_hud ~= false),
   }
@@ -190,19 +235,46 @@ function M.new(opts)
     end
     local cached = r.sprite_cache[path]
     if cached ~= nil then
-      return cached or nil
+      if cached == false then return nil end
+      local sz = r.sprite_size[path]
+      return cached, sz and sz.w, sz and sz.h
     end
-    local ok, sp = pcall(pyro.game.load_sprite, path)
+    local ok, sp, sw, sh = pcall(pyro.game.load_sprite, path)
     if ok and sp then
       r.sprite_cache[path] = sp
-      return sp
+      r.sprite_size[path] = { w = sw, h = sh }
+      return sp, sw, sh
     end
     r.sprite_cache[path] = false
     return nil
   end
 
+  local function load_anim_img(path)
+    if not path or not (pyro and pyro.game and pyro.game.load_anim) then
+      return nil
+    end
+    local cached = r.anim_cache[path]
+    if cached ~= nil then
+      if cached == false then return nil end
+      local meta = r.anim_meta[path]
+      return cached, meta and meta.w, meta and meta.h, meta and meta.frames, meta and meta.delays
+    end
+    local ok, h, sw, sh, fc, delays = pcall(pyro.game.load_anim, path)
+    if ok and h then
+      r.anim_cache[path] = h
+      r.anim_meta[path] = { w = sw, h = sh, frames = fc, delays = delays }
+      return h, sw, sh, fc, delays
+    end
+    r.anim_cache[path] = false
+    return nil
+  end
+
   function r:preload(path)
     return load_img(path) ~= nil
+  end
+
+  function r:preload_anim(path)
+    return load_anim_img(path) ~= nil
   end
 
   function r:clear_sprites()
@@ -214,7 +286,18 @@ function M.new(opts)
         end
       end
     end
+    local free_anim = pyro and pyro.game and (pyro.game.free_anim or pyro.game.free_sprite)
+    if free_anim then
+      for _, h in pairs(r.anim_cache) do
+        if h and h ~= false then
+          pcall(free_anim, h)
+        end
+      end
+    end
     r.sprite_cache = {}
+    r.sprite_size = {}
+    r.anim_cache = {}
+    r.anim_meta = {}
   end
 
   function r:draw_snapshot(snap, inst)
@@ -223,6 +306,17 @@ function M.new(opts)
     local room = snap.room
     local W = (room and room.width) or 1280
     local H = (room and room.height) or 720
+
+    -- Full-screen character introduction card owns the entire 1280x720 canvas once lead-in ends:
+    -- hide world, HUD, dock, version text, and system overlay under it.
+    if inst and inst.intro_card and type(inst.intro_card.is_active) == "function" and inst.intro_card:is_active()
+      and (type(inst.intro_card.is_fullscreen) ~= "function" or inst.intro_card:is_fullscreen())
+      and type(inst.intro_card.draw) == "function" then
+      inst.intro_card:draw(g, W, H, inst, load_img)
+      return
+    end
+
+    local th = theme_mod.get(inst)
 
     g.clear("#161925")
 
@@ -237,11 +331,25 @@ function M.new(opts)
     end
 
     -- 1b. Optional midground layer (e.g., animated doors: above background, below actors)
+    -- Suppress menu/cutscene draw calls made inside midground_draw so ADM owns the top layer
+    -- and never draws them twice.
     if inst and type(inst.midground_draw) == "function" then
-      inst.midground_draw(g, W, H, snap, load_img)
+      local menu = inst.menu
+      local cs = inst.cutscene
+      local prev_menu_defer = menu and menu._adm_defer_draw
+      local prev_cs_defer = cs and cs._adm_defer_draw
+      if menu then menu._adm_defer_draw = true end
+      if cs then cs._adm_defer_draw = true end
+      local ok_mid, err_mid = pcall(inst.midground_draw, g, W, H, snap, load_img, load_anim_img)
+      if menu then menu._adm_defer_draw = prev_menu_defer end
+      if cs then cs._adm_defer_draw = prev_cs_defer end
+      if not ok_mid and inst.dbg and type(inst.dbg.warn) == "function" then
+        inst.dbg:warn("[midground_draw error] " .. tostring(err_mid))
+      end
     end
 
     -- 2. Walk area + hotspots debug overlay (toggle with F1)
+    local world_labels = {}
     if self.show_debug and room then
       if room.hotspots then
         for _, hs in ipairs(room.hotspots) do
@@ -249,7 +357,7 @@ function M.new(opts)
             local rc = hs.rect
             local col = (hs.kind == "door") and "#4EA8DE" or "#52B788"
             g.rect(rc.x, rc.y, rc.w, rc.h, col)
-            g.text(rc.x + 6, rc.y + 6, hs.label or hs.id, col, { scale = 1 })
+            world_labels[#world_labels + 1] = { x = rc.x + 6, y = rc.y + 6, text = hs.label or hs.id, color = col }
           end
         end
       end
@@ -280,34 +388,113 @@ function M.new(opts)
       if a.shadow then
         draw_shadow(g, a.x, a.y, a.scale, a.shadow)
       end
-      local sp = load_img(a.frame_path)
-      if sp then
-        g.sprite(sp, round(a.left), round(a.top), { sx = a.scale, sy = a.scale, flip_x = a.flip_x and true or nil })
-      else
-        g.fill(round(a.left), round(a.top), round(a.w), round(a.h), to_hex(a.color, "#3A86FF"))
+      local drawn = false
+      if a.apng then
+        local ah = load_anim_img(a.apng)
+        if ah then
+          g.sprite(ah, round(a.left), round(a.top), {
+            frame = a.apng_frame or 0,
+            sx = a.scale,
+            sy = a.scale,
+            flip_x = a.flip_x and true or nil,
+          })
+          drawn = true
+        end
+      end
+      if not drawn then
+        local sp = load_img(a.frame_path)
+        if sp then
+          g.sprite(sp, round(a.left), round(a.top), { sx = a.scale, sy = a.scale, flip_x = a.flip_x and true or nil })
+        else
+          g.fill(round(a.left), round(a.top), round(a.w), round(a.h), to_hex(a.color, "#3A86FF"))
+        end
       end
       if self.show_hud or self.show_debug then
         local tag = string.format("%s [%s/%s]", a.name, a.state, a.dir)
-        g.text(round(a.left) - 10, round(a.top) - 22, tag, "#FFFFFF", { scale = 1 })
+        world_labels[#world_labels + 1] = { x = round(a.left) - 10, y = round(a.top) - 22, text = tag, color = "#FFFFFF" }
       end
     end
 
-    -- 4. Top verb bar HUD
+    -- World layer ends here. The palette + ordered dither filter applies to the world only,
+    -- so every text / HUD drawn below stays crisp.
+    if inst and inst._palette and g.palette_apply then
+      g.palette_apply()
+    end
+
+    -- Game HUD hook (panels, cursor labels, version text)
+    if inst and type(inst.hud_draw) == "function" then
+      local ok_hud, err_hud = pcall(inst.hud_draw, g, W, H, snap)
+      if not ok_hud and inst.dbg and type(inst.dbg.warn) == "function" then
+        inst.dbg:warn("[hud_draw error] " .. tostring(err_hud))
+      end
+    end
+    -- Minimal inventory line (top-left, drawn in inst.hud_draw order)
+    if inst then
+      local inv_y = self.show_hud and (M.verb_layout(W).bar_h + 8) or 12
+      state_mod.draw_inventory_hud(inst, g, W, H, { x = 12, y = inv_y })
+    end
+
+    -- 4. World labels (always drawn above all actors, below UI overlays)
+    for _, lbl in ipairs(world_labels) do
+      g.text(lbl.x, lbl.y, lbl.text, lbl.color, { scale = 1 })
+    end
+
+    -- 5. Top verb bar HUD
     if self.show_hud then
       local L = M.verb_layout(W)
-      g.fill(0, 0, W, L.bar_h, "#0F111A")
+      g.fill(0, 0, W, L.bar_h, theme_mod.with_alpha(th.panel, 0.94))
       for i, v in ipairs(VERBS) do
         local bx = L.pad_x + (i - 1) * (L.bw + L.gap)
         local active = (snap.verb == v)
-        g.fill(bx, L.pad_y, L.bw, L.bh, active and "#3A86FF" or "#262B3D")
+        g.fill(bx, L.pad_y, L.bw, L.bh, active and th.primary or "#262B3D")
         local lbl = L.compact and v or (i .. ":" .. v)
-        g.text(bx + L.label_dx, L.label_dy, lbl, "#FFFFFF", { scale = 1 })
+        g.text(bx + L.label_dx, L.label_dy, lbl, th.text, { scale = 1 })
       end
       local room_label = room and (room.title .. (snap.room_cleared and " [CLEARED]" or "")) or ""
-      g.text(L.title_x, L.title_dy, room_label, "#A8DADC", { scale = 1 })
+      g.text(L.title_x, L.title_dy, room_label, th.secondary, { scale = 1 })
     end
 
-    -- 5. Dialogue & choices rendering (ADM built-in styles are the standard).
+    -- Active font metrics from scene declaration (nil when using built-in bitmap font)
+    local font_info = inst and inst._font
+    local font_scale = (font_info and font_info.active and font_info.scale) or nil
+    local font_line_h = (font_info and font_info.active and font_info.line_h) or nil
+
+    local function with_theme_and_font(base_opts, kind)
+      local merged = {}
+      if type(base_opts) == "table" then
+        for k, v in pairs(base_opts) do merged[k] = v end
+      end
+      if merged.scale == nil and font_scale then merged.scale = font_scale end
+      if merged.line_h == nil and font_line_h then merged.line_h = font_line_h end
+      if kind == "speech" then
+        merged.bg_color = merged.bg_color or theme_mod.with_alpha(th.panel, 0.45)
+        merged.border_color = merged.border_color or th.primary
+        merged.outline_color = merged.outline_color or "#0B0D14"
+      elseif kind == "choices" then
+        merged.bg = merged.bg or theme_mod.with_alpha(th.panel, 0.78)
+        merged.hover_bg = merged.hover_bg or theme_mod.with_alpha(theme_mod.mix_hex(th.panel, th.primary, 0.35), 0.90)
+        merged.border = merged.border or th.primary
+        merged.hover_border = merged.hover_border or th.secondary
+        merged.text = merged.text or th.secondary
+        merged.hover_text = merged.hover_text or th.text
+        merged.outline_color = merged.outline_color or "#0B0D14"
+      elseif kind == "narration" then
+        merged.bg_color = merged.bg_color or theme_mod.with_alpha(th.panel, 0.85)
+        merged.border_color = merged.border_color or th.primary
+        merged.divider_color = merged.divider_color or th.secondary
+        merged.color = merged.color or th.text
+        merged.outline_color = merged.outline_color or "#0B0D14"
+      end
+      return merged
+    end
+
+    -- 5b. Modal play mini-room (drawn BELOW dialog/narration so dialogue renders above modal)
+    local modal_open = inst and inst.modal_play and type(inst.modal_play.is_open) == "function" and inst.modal_play:is_open()
+    if modal_open and type(inst.modal_play.draw) == "function" then
+      inst.modal_play:draw(g, W, H, inst, load_img)
+    end
+
+    -- 6. Dialogue & choices rendering (ADM built-in styles are the standard).
     -- Deprecated compatibility: if a game sets presenter_draw or presenter.say /
     -- presenter.choice, that game-side callback takes precedence and disables ADM's
     -- built-in draw for the corresponding overlay.
@@ -322,51 +509,160 @@ function M.new(opts)
       inst.presenter_draw(g, W, H, snap)
     elseif snap.dialog then
       local styles = inst and inst.styles
-      -- Speech overlay (box_overhead by default)
+      -- Speech overlay (narration box or box_overhead by default)
       if snap.dialog.current_line and not has_presenter_say then
         local cl = snap.dialog.current_line
-        local anchor_x, anchor_top_y = W / 2, H / 2
-        if cl.speaker and snap.actors then
-          for _, a in ipairs(snap.actors) do
-            if a.id == cl.speaker then
-              anchor_x = a.x
-              anchor_top_y = a.top
-              break
+        if cl.is_narration and cl.narration then
+          local nar_opts = with_theme_and_font(nil, "narration")
+          nar_opts.scale = math.max(presentation_mod.NARRATION_SCALE, tonumber(nar_opts.scale) or presentation_mod.NARRATION_SCALE)
+          presentation_mod.draw_narration(g, W, H, cl.narration, nar_opts)
+        else
+          local anchor_x, anchor_top_y = W / 2, H / 2
+          if cl.speaker and snap.actors then
+            for _, a in ipairs(snap.actors) do
+              if a.id == cl.speaker then
+                anchor_x = a.x
+                anchor_top_y = a.top
+                break
+              end
             end
           end
-        end
-        local speech_impl = styles and styles.get and styles:get("speech")
-        local draw_opts = (inst and inst._resolved_scene and inst._resolved_scene.speech_opts) or nil
-        if speech_impl and type(speech_impl.draw) == "function" then
-          speech_impl.draw(g, W, H, {
-            speaker = cl.speaker,
-            speaker_name = cl.speaker_name,
-            text = cl.text,
-            color = cl.color,
-            anchor_x = anchor_x,
-            anchor_top_y = anchor_top_y,
-          }, draw_opts)
-        else
-          presentation_mod.draw_box_overhead(g, W, H, {
-            speaker = cl.speaker,
-            speaker_name = cl.speaker_name,
-            text = cl.text,
-            color = cl.color,
-            anchor_x = anchor_x,
-            anchor_top_y = anchor_top_y,
-          }, draw_opts)
+          local speech_impl = styles and styles.get and styles:get("speech")
+          local draw_opts = with_theme_and_font((inst and inst._resolved_scene and inst._resolved_scene.speech_opts) or nil, "speech")
+          if speech_impl and type(speech_impl.draw) == "function" then
+            speech_impl.draw(g, W, H, {
+              speaker = cl.speaker,
+              speaker_name = cl.speaker_name,
+              text = cl.text,
+              color = cl.color,
+              anchor_x = anchor_x,
+              anchor_top_y = anchor_top_y,
+            }, draw_opts)
+          else
+            presentation_mod.draw_box_overhead(g, W, H, {
+              speaker = cl.speaker,
+              speaker_name = cl.speaker_name,
+              text = cl.text,
+              color = cl.color,
+              anchor_x = anchor_x,
+              anchor_top_y = anchor_top_y,
+            }, draw_opts)
+          end
         end
       end
       -- Choices overlay (near_speakers by default)
       if snap.dialog.active_choices and #snap.dialog.active_choices > 0 and not has_presenter_choice then
         local choice_impl = styles and styles.get and styles:get("choices")
-        local choice_opts = (inst and inst._resolved_scene and inst._resolved_scene.choices_opts) or nil
+        local choice_opts = with_theme_and_font((inst and inst._resolved_scene and inst._resolved_scene.choices_opts) or nil, "choices")
         if choice_impl and type(choice_impl.draw) == "function" then
           choice_impl.draw(g, W, H, snap.dialog.active_choices, snap.dialog.choice_anchor, snap.dialog.hovered_choice, choice_opts)
         else
           presentation_mod.draw_near_speakers(g, W, H, snap.dialog.active_choices, snap.dialog.choice_anchor, snap.dialog.hovered_choice, choice_opts)
         end
       end
+    elseif snap.ambient_lines and #snap.ambient_lines > 0 then
+      local styles = inst and inst.styles
+      local speech_impl = styles and styles.get and styles:get("speech")
+      local draw_opts = with_theme_and_font((inst and inst._resolved_scene and inst._resolved_scene.speech_opts) or nil, "speech")
+      for _, ln in ipairs(snap.ambient_lines) do
+        local anchor_x, anchor_top_y = W / 2, H / 2
+        if ln.actor_id and snap.actors then
+          for _, a in ipairs(snap.actors) do
+            if a.id == ln.actor_id then
+              anchor_x = a.x
+              anchor_top_y = a.top
+              break
+            end
+          end
+        end
+        local payload = {
+          speaker = ln.actor_id,
+          speaker_name = ln.speaker,
+          text = ln.text,
+          color = ln.color,
+          anchor_x = anchor_x,
+          anchor_top_y = anchor_top_y,
+        }
+        if speech_impl and type(speech_impl.draw) == "function" then
+          speech_impl.draw(g, W, H, payload, draw_opts)
+        else
+          presentation_mod.draw_box_overhead(g, W, H, payload, draw_opts)
+        end
+      end
+    end
+
+    -- 7. Corner dock icons (fan slides behind [인벤토리]), then Inventory drawer (hidden while modal_play is open)
+    if not modal_open then
+      if inst and inst.dock and type(inst.dock.draw_icons) == "function" then
+        inst.dock:draw_icons(g, W, H, snap, inst)
+      end
+      if inst and inst.inventory_drawer and type(inst.inventory_drawer.draw) == "function" then
+        inst.inventory_drawer:draw(g, W, H, snap, inst, load_img)
+      end
+    end
+
+    -- 8. Pie / context menu (ADM-owned top layer, above dialog, choices & drawer)
+    if inst and inst.menu and type(inst.menu.is_open) == "function" and inst.menu:is_open() and type(inst.menu.draw) == "function" then
+      if font_scale then inst.menu.text_scale = font_scale end
+      if font_line_h then inst.menu.font_line_h = font_line_h end
+      if type(inst.menu.apply_theme) == "function" then inst.menu:apply_theme(th) end
+      inst.menu:draw(g, W, H)
+    end
+
+    -- 9. Cutscene (ADM-owned topmost game HUD layer, above menu, below system)
+    if inst and inst.cutscene and type(inst.cutscene.is_active) == "function" and inst.cutscene:is_active() and type(inst.cutscene.draw) == "function" then
+      if font_scale then inst.cutscene.font_scale = font_scale end
+      if font_line_h then inst.cutscene.font_line_h = font_line_h end
+      inst.cutscene.speech_opts = inst._resolved_scene and inst._resolved_scene.speech_opts
+      inst.cutscene.dialogue_style = inst._scene_decl and inst._scene_decl.cutscene_style
+      inst.cutscene:draw(g, W, H, load_img)
+    end
+
+    -- 9b. Corner dock modals / confirm / toast (above menu & dialogs, below system)
+    if inst and inst.dock and type(inst.dock.draw_modals) == "function" then
+      inst.dock:draw_modals(g, W, H, snap, inst)
+    end
+
+    -- 9c. Character introduction card (topmost game HUD overlay, below system)
+    if inst and inst.intro_card and type(inst.intro_card.is_active) == "function" and inst.intro_card:is_active() and type(inst.intro_card.draw) == "function" then
+      inst.intro_card:draw(g, W, H, inst, load_img)
+    end
+
+    -- 9d. Expression cut manga panel (non-blocking, slides beside dialog on speaker side)
+    if inst and inst.expression_cut and type(inst.expression_cut.is_active) == "function" and inst.expression_cut:is_active() and type(inst.expression_cut.draw) == "function" then
+      inst.expression_cut:draw(g, W, H, inst, load_img)
+    end
+
+    -- 10. Screen fade overlay (room transitions)
+    local fade = (inst and tonumber(inst.fade_alpha)) or 0
+    if fade > 0 then
+      local a = math.max(0, math.min(255, math.floor(fade * 255 + 0.5)))
+      if a > 0 then
+        g.fill(0, 0, W, H, string.format("#000000%02X", a))
+      end
+    end
+
+    -- 11. Custom registered HUD layers (excluding built-in ones already drawn above to avoid double draw)
+    if inst and inst.layers and type(inst.layers.list) == "function" then
+      local builtin_drawn = {
+        inventory_drawer = true,
+        dock = true,
+        modal_play = true,
+        pie_menu = true,
+        cutscene = true,
+        intro_card = true,
+        expression_cut = true,
+      }
+      for _, layer in ipairs(inst.layers:list("hud")) do
+        if layer.enabled and not builtin_drawn[layer.id] and type(layer.draw) == "function" then
+          local ok_l, err_l = pcall(layer.draw, g, W, H, snap, inst, load_img)
+          if not ok_l and inst.dbg and type(inst.dbg.warn) == "function" then
+            inst.dbg:warn(string.format("[layer:%s draw error] %s", tostring(layer.id), tostring(err_l)))
+          end
+        end
+      end
+      -- 12. System overlay layer (above all game HUD, toggleable)
+      inst.layers:draw_plane("system", g, W, H, snap, inst, load_img)
     end
   end
 

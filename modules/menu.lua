@@ -2,6 +2,9 @@
 -- Zero game-specific data. Draws strictly with pyro.game primitives (fill/rect/line/text).
 -- Uses g.text_width when available (with 8px ASCII / 16px wide glyph fallback).
 
+local theme_mod = require("modules.theme")
+local presentation_mod = require("modules.presentation")
+
 local M = {}
 
 local SLOT_DIRS = {
@@ -63,6 +66,12 @@ local function point_in_rect(px, py, r)
   return r and px >= r.x and px < r.x + r.w and py >= r.y and py < r.y + r.h
 end
 
+local function rects_overlap(a, b, gap)
+  local g = gap or 0
+  return a.x < b.x + b.w + g and a.x + a.w + g > b.x
+     and a.y < b.y + b.h + g and a.y + a.h + g > b.y
+end
+
 -- Draw a rounded button using only g.fill and g.line (CPU backend safe).
 local function draw_rounded_box(g, x, y, w, h, radius, fill_col, border_col)
   local r = math.min(radius or 6, math.floor(w / 2), math.floor(h / 2))
@@ -122,14 +131,17 @@ function M.new(opts)
     radius = opts.radius or 74,
     margin = opts.margin or 14,
     btn_min_w = opts.btn_min_w or 84,
+    btn_max_w = opts.btn_max_w or 120,
     btn_h = opts.btn_h or 36,
     btn_pad_x = opts.btn_pad_x or 14,
+    btn_pad_y = opts.btn_pad_y or 6,
     panel_min_w = opts.panel_min_w or 144,
     panel_row_h = opts.panel_row_h or 32,
     panel_pad_x = opts.panel_pad_x or 14,
     panel_gap = opts.panel_gap or 8,
     text_scale = opts.text_scale or 1,
-    more_label = opts.more_label or "더보기",
+    font_line_h = opts.font_line_h or nil,
+    more_label = opts.more_label or "More",
     hovered_slot = nil,    -- 1..4
     hovered_panel = nil,   -- panel depth
     hovered_row = nil,     -- item index inside panel
@@ -137,20 +149,39 @@ function M.new(opts)
     on_close = nil,
     last_layout = nil,
     theme = opts.theme or {
-      bg = "#141926EB",
-      bg_hover = "#2B3A5CF2",
-      bg_active = "#3B4F7CF5",
-      border = "#7B93C4",
-      border_hover = "#FFD166",
-      text = "#F0F4FF",
-      text_hover = "#FFD166",
-      title_bg = "#0C101AE8",
-      title_border = "#9AD1FF",
-      title_text = "#FFFFFF",
-      arrow = "#9AD1FF",
-      scroll_bg = "#1B2336EB",
+      bg = theme_mod.with_alpha(theme_mod.DEFAULT.panel, 0.92),
+      bg_hover = theme_mod.with_alpha(theme_mod.mix_hex(theme_mod.DEFAULT.panel, theme_mod.DEFAULT.primary, 0.30), 0.95),
+      bg_active = theme_mod.with_alpha(theme_mod.mix_hex(theme_mod.DEFAULT.panel, theme_mod.DEFAULT.primary, 0.45), 0.96),
+      border = theme_mod.DEFAULT.primary,
+      border_hover = theme_mod.DEFAULT.secondary,
+      text = theme_mod.DEFAULT.text,
+      text_hover = theme_mod.DEFAULT.secondary,
+      title_bg = theme_mod.with_alpha(theme_mod.DEFAULT.panel, 0.91),
+      title_border = theme_mod.DEFAULT.primary,
+      title_text = theme_mod.DEFAULT.name,
+      arrow = theme_mod.DEFAULT.secondary,
+      scroll_bg = theme_mod.with_alpha(theme_mod.mix_hex(theme_mod.DEFAULT.panel, "#FFFFFF", 0.08), 0.92),
     },
   }
+
+  function menu:apply_theme(th)
+    local t = theme_mod.resolve(th)
+    self.theme = {
+      bg = theme_mod.with_alpha(t.panel, 0.92),
+      bg_hover = theme_mod.with_alpha(theme_mod.mix_hex(t.panel, t.primary, 0.32), 0.95),
+      bg_active = theme_mod.with_alpha(theme_mod.mix_hex(t.panel, t.primary, 0.45), 0.96),
+      border = t.primary,
+      border_hover = t.secondary,
+      text = t.text,
+      text_hover = t.secondary,
+      title_bg = theme_mod.with_alpha(t.panel, 0.91),
+      title_border = t.primary,
+      title_text = t.name,
+      arrow = t.secondary,
+      scroll_bg = theme_mod.with_alpha(theme_mod.mix_hex(t.panel, "#FFFFFF", 0.08), 0.92),
+    }
+    return self.theme
+  end
 
   local function g_ref()
     return (pyro and pyro.game) or nil
@@ -161,7 +192,20 @@ function M.new(opts)
   end
 
   local function line_h()
-    return 16 * menu.text_scale
+    local sc = math.max(1, math.min(8, math.floor(tonumber(menu.text_scale) or 1)))
+    local flh = tonumber(menu.font_line_h)
+    if flh and flh > 0 then
+      return math.max(1, math.floor(flh * sc + 0.5))
+    end
+    return 16 * sc
+  end
+
+  local function effective_btn_h()
+    return math.max(menu.btn_h, line_h() + 12)
+  end
+
+  local function effective_row_h()
+    return math.max(menu.panel_row_h, line_h() + 10)
   end
 
   -- Build normalized radial items (max 4 slots).
@@ -192,55 +236,135 @@ function M.new(opts)
     local H = self.screen_h
     local m = self.margin
     local r = self.radius
-    local bh = self.btn_h
-    local slots = {}
+    local sc = math.max(1, math.min(8, math.floor(tonumber(self.text_scale) or 1)))
+    local lh = line_h()
+    local line_gap = 2 * sc
+    local btn_pad_x = self.btn_pad_x
+    local btn_pad_y = self.btn_pad_y or 6
+    local title_pad_x = 10
+    local title_pad_y = 7
+    local slot_gap = 6
+    local max_box_w = math.max(self.btn_min_w, tonumber(self.btn_max_w) or 120)
+    local btn_inner_max = math.max(32, max_box_w - btn_pad_x * 2)
+    local title_inner_max = math.max(32, max_box_w - title_pad_x * 2)
 
-    -- Measure each slot first so we can push the center cleanly inside screen margins
-    local btn_ws = {}
-    for i, item in ipairs(self.radial_items) do
-      local lbl = tostring(item.label or "")
-      local tw = measure_w(lbl, gr)
-      btn_ws[i] = math.max(self.btn_min_w, tw + self.btn_pad_x * 2)
+    local function wrap_and_measure(text, inner_max)
+      local lines = presentation_mod.wrap_text(tostring(text or ""), inner_max, sc, gr)
+      local ws = {}
+      local max_w = 0
+      for j, ln in ipairs(lines) do
+        local lw = measure_w(ln, gr)
+        ws[j] = lw
+        if lw > max_w then max_w = lw end
+      end
+      local text_h = #lines * lh + math.max(0, #lines - 1) * line_gap
+      return lines, ws, max_w, text_h
     end
 
-    local title_tw = measure_w(self.title, gr)
-    local title_w = math.max(68, title_tw + 20)
-    local title_h = line_h() + 14
+    -- Wrap and measure center title badge
+    local title_lines, title_ws, title_max_lw, title_text_h = wrap_and_measure(self.title, title_inner_max)
+    local title_w = math.max(68, title_max_lw + title_pad_x * 2)
+    local title_h = title_text_h + title_pad_y * 2
+
+    -- Wrap and measure each radial slot first, then push outward if overlapping
+    local slot_infos = {}
+    for i, item in ipairs(self.radial_items) do
+      local d = SLOT_DIRS[i]
+      local lbl = tostring(item.label or "")
+      local lines, ws, max_lw, text_h = wrap_and_measure(lbl, btn_inner_max)
+      local bw = math.max(self.btn_min_w, max_lw + btn_pad_x * 2)
+      local bh = math.max(self.btn_h, text_h + btn_pad_y * 2)
+      local ox = d.dx * r
+      local oy = d.dy * r
+      if d.dx ~= 0 then
+        local min_dist = math.ceil((title_w + bw) / 2) + slot_gap
+        if math.abs(ox) < min_dist then ox = d.dx * min_dist end
+      end
+      if d.dy ~= 0 then
+        local min_dist = math.ceil((title_h + bh) / 2) + slot_gap
+        if math.abs(oy) < min_dist then oy = d.dy * min_dist end
+      end
+      slot_infos[i] = {
+        index = i,
+        dir = d.name,
+        dx = d.dx,
+        dy = d.dy,
+        ox = ox,
+        oy = oy,
+        item = item,
+        label = lbl,
+        lines = lines,
+        line_ws = ws,
+        line_h = lh,
+        line_gap = line_gap,
+        w = bw,
+        h = bh,
+        expandable = is_expandable(item),
+      }
+    end
+
+    -- Resolve any slot-vs-slot overlap (including diagonal pairs) by pushing outward
+    for _ = 1, 8 do
+      local pushed = false
+      for i = 1, #slot_infos do
+        local si = slot_infos[i]
+        local ri = { x = si.ox - si.w / 2, y = si.oy - si.h / 2, w = si.w, h = si.h }
+        for j = i + 1, #slot_infos do
+          local sj = slot_infos[j]
+          local rj = { x = sj.ox - sj.w / 2, y = sj.oy - sj.h / 2, w = sj.w, h = sj.h }
+          if rects_overlap(ri, rj, slot_gap) then
+            local need_x = (si.w + sj.w) / 2 + slot_gap - math.abs(si.ox - sj.ox)
+            local need_y = (si.h + sj.h) / 2 + slot_gap - math.abs(si.oy - sj.oy)
+            if need_x <= need_y then
+              if si.dx ~= 0 then si.ox = si.ox + si.dx * math.ceil(need_x) end
+              if sj.dx ~= 0 then sj.ox = sj.ox + sj.dx * math.ceil(need_x) end
+            else
+              if si.dy ~= 0 then si.oy = si.oy + si.dy * math.ceil(need_y) end
+              if sj.dy ~= 0 then sj.oy = sj.oy + sj.dy * math.ceil(need_y) end
+            end
+            ri.x = si.ox - si.w / 2
+            ri.y = si.oy - si.h / 2
+            pushed = true
+          end
+        end
+      end
+      if not pushed then break end
+    end
 
     -- Determine radial bounding extents relative to (cx, cy)
     local min_dx = -title_w / 2
     local max_dx = title_w / 2
     local min_dy = -title_h / 2
     local max_dy = title_h / 2
-    for i = 1, #self.radial_items do
-      local d = SLOT_DIRS[i]
-      local bw = btn_ws[i]
-      local scx = d.dx * r
-      local scy = d.dy * r
-      min_dx = math.min(min_dx, scx - bw / 2)
-      max_dx = math.max(max_dx, scx + bw / 2)
-      min_dy = math.min(min_dy, scy - bh / 2)
-      max_dy = math.max(max_dy, scy + bh / 2)
+    for i = 1, #slot_infos do
+      local si = slot_infos[i]
+      min_dx = math.min(min_dx, si.ox - si.w / 2)
+      max_dx = math.max(max_dx, si.ox + si.w / 2)
+      min_dy = math.min(min_dy, si.oy - si.h / 2)
+      max_dy = math.max(max_dy, si.oy + si.h / 2)
     end
 
-    local cx = clamp(self.cx, m - min_dx, W - m - max_dx)
-    local cy = clamp(self.cy, m - min_dy, H - m - max_dy)
+    local lo_x, hi_x = m - min_dx, W - m - max_dx
+    local lo_y, hi_y = m - min_dy, H - m - max_dy
+    local cx = (lo_x <= hi_x) and clamp(self.cx, lo_x, hi_x) or (W / 2 - (min_dx + max_dx) / 2)
+    local cy = (lo_y <= hi_y) and clamp(self.cy, lo_y, hi_y) or (H / 2 - (min_dy + max_dy) / 2)
 
-    for i, item in ipairs(self.radial_items) do
-      local d = SLOT_DIRS[i]
-      local bw = btn_ws[i]
-      local bx = math.floor(cx + d.dx * r - bw / 2 + 0.5)
-      local by = math.floor(cy + d.dy * r - bh / 2 + 0.5)
+    local slots = {}
+    for i, si in ipairs(slot_infos) do
       slots[i] = {
-        index = i,
-        dir = d.name,
-        item = item,
-        label = tostring(item.label or ""),
-        x = bx,
-        y = by,
-        w = bw,
-        h = bh,
-        expandable = is_expandable(item),
+        index = si.index,
+        dir = si.dir,
+        item = si.item,
+        label = si.label,
+        lines = si.lines,
+        line_ws = si.line_ws,
+        line_h = si.line_h,
+        line_gap = si.line_gap,
+        x = math.floor(cx + si.ox - si.w / 2 + 0.5),
+        y = math.floor(cy + si.oy - si.h / 2 + 0.5),
+        w = si.w,
+        h = si.h,
+        expandable = si.expandable,
       }
     end
 
@@ -249,6 +373,10 @@ function M.new(opts)
       y = math.floor(cy - title_h / 2 + 0.5),
       w = title_w,
       h = title_h,
+      lines = title_lines,
+      line_ws = title_ws,
+      line_h = lh,
+      line_gap = line_gap,
     }
 
     local bounds = {
@@ -273,7 +401,7 @@ function M.new(opts)
     local W = self.screen_w
     local H = self.screen_h
     local m = self.margin
-    local row_h = self.panel_row_h
+    local row_h = effective_row_h()
     local pad_x = self.panel_pad_x
     local items = panel.items or {}
 
@@ -373,9 +501,10 @@ function M.new(opts)
       elseif depth > 1 then
         local prev = self.panels[depth - 1]
         if prev and p.parent_index then
+          local row_h = effective_row_h()
           local row_offset = p.parent_index - 1 - (prev.scroll or 0)
-          local ry = prev.y + (prev.indicator_h or 0) + row_offset * self.panel_row_h
-          p.anchor_rect = { x = prev.x, y = ry, w = prev.w, h = self.panel_row_h }
+          local ry = prev.y + (prev.indicator_h or 0) + row_offset * row_h
+          p.anchor_rect = { x = prev.x, y = ry, w = prev.w, h = row_h }
         end
       end
       self:layout_panel(p, g)
@@ -400,6 +529,41 @@ function M.new(opts)
     self.on_select = cfg.on_select
     self.on_close = cfg.on_close
     self.open_state = true
+    if self._locked_ids then
+      local prev_inst = self._lock_inst or self.inst
+      if prev_inst then
+        for _, id in ipairs(self._locked_ids) do
+          if type(prev_inst.unlock_character) == "function" then
+            prev_inst:unlock_character(id, "menu")
+          end
+        end
+      end
+      self._locked_ids = nil
+      self._lock_inst = nil
+    end
+    local inst_ref = cfg.inst or self.inst
+    self._lock_inst = inst_ref
+    self._locked_ids = {}
+    if inst_ref and inst_ref.actors then
+      if inst_ref.player_id and inst_ref.actors[inst_ref.player_id] then
+        inst_ref:lock_character(inst_ref.player_id, "menu")
+        self._locked_ids[#self._locked_ids + 1] = inst_ref.player_id
+      end
+      local tid = cfg.target_id
+      if not tid and type(cfg.target) == "table" then
+        if cfg.target.kind == "actor" and type(cfg.target.target) == "table" then
+          tid = cfg.target.target.id
+        else
+          tid = cfg.target.id
+        end
+      elseif not tid and type(cfg.target) == "string" then
+        tid = cfg.target
+      end
+      if type(tid) == "string" and tid ~= inst_ref.player_id and inst_ref.actors[tid] then
+        inst_ref:lock_character(tid, "menu")
+        self._locked_ids[#self._locked_ids + 1] = tid
+      end
+    end
     self:relayout(cfg.g)
     return true
   end
@@ -416,6 +580,16 @@ function M.new(opts)
   function menu:close()
     if not self.open_state then return false end
     local cb = self.on_close
+    local inst_ref = self._lock_inst or self.inst
+    if inst_ref and self._locked_ids then
+      for _, id in ipairs(self._locked_ids) do
+        if type(inst_ref.unlock_character) == "function" then
+          inst_ref:unlock_character(id, "menu")
+        end
+      end
+    end
+    self._locked_ids = nil
+    self._lock_inst = nil
     self.open_state = false
     self.panels = {}
     self.radial_items = {}
@@ -426,7 +600,12 @@ function M.new(opts)
     self.on_select = nil
     self.on_close = nil
     self.target = nil
-    if cb then cb() end
+    if cb then
+      local ok, err = pcall(cb)
+      if not ok and inst_ref and inst_ref.dbg and type(inst_ref.dbg.warn) == "function" then
+        inst_ref.dbg:warn("[menu on_close error] " .. tostring(err))
+      end
+    end
     return true
   end
 
@@ -479,15 +658,16 @@ function M.new(opts)
     while #menu.panels > depth do
       table.remove(menu.panels)
     end
+    local row_h = effective_row_h()
     local row_offset = item_idx - 1 - (parent.scroll or 0)
-    local ry = parent.y + (parent.indicator_h or 0) + row_offset * menu.panel_row_h
+    local ry = parent.y + (parent.indicator_h or 0) + row_offset * row_h
     local child = {
       items = item.children or {},
       scroll = 0,
       parent_slot = nil,
       parent_index = item_idx,
       prefer_side = parent.side,
-      anchor_rect = { x = parent.x, y = ry, w = parent.w, h = menu.panel_row_h },
+      anchor_rect = { x = parent.x, y = ry, w = parent.w, h = row_h },
     }
     menu.panels[depth + 1] = child
     menu:layout_panel(child)
@@ -503,7 +683,7 @@ function M.new(opts)
       if py >= p.y + p.h - ih then return "down" end
     end
     local rel_y = py - (p.y + ih)
-    local vis_idx = math.floor(rel_y / menu.panel_row_h)
+    local vis_idx = math.floor(rel_y / effective_row_h())
     if vis_idx < 0 or vis_idx >= p.visible_count then return nil end
     local idx = (p.scroll or 0) + vis_idx + 1
     if idx >= 1 and idx <= #(p.items or {}) then
@@ -682,6 +862,7 @@ function M.new(opts)
   end
 
   function menu:draw(g, W, H)
+    if self._adm_defer_draw then return end
     if not self.open_state or not g then return end
     if W then self.screen_w = W end
     if H then self.screen_h = H end
@@ -690,27 +871,36 @@ function M.new(opts)
     local th = self.theme
     local sc = self.text_scale
     local lh = line_h()
+    local row_h = effective_row_h()
+
+    local function draw_centered_lines(rect, color)
+      local lines = rect.lines or { "" }
+      local lws = rect.line_ws or {}
+      local r_lh = rect.line_h or lh
+      local r_gap = rect.line_gap or 0
+      local total_h = #lines * r_lh + math.max(0, #lines - 1) * r_gap
+      local start_y = rect.y + math.floor((rect.h - total_h) / 2 + 0.5)
+      for j, ln in ipairs(lines) do
+        local lw = lws[j] or measure_w(ln, g)
+        local tx = rect.x + math.floor((rect.w - lw) / 2 + 0.5)
+        local ty = start_y + (j - 1) * (r_lh + r_gap)
+        g.text(tx, ty, ln, color, { scale = sc })
+      end
+    end
 
     -- Draw radial slots (rounded buttons)
     for i, slot in ipairs(lay.radial.slots) do
       local is_hov = (self.hovered_slot == i)
       local is_exp_open = (self.panels[1] and self.panels[1].parent_slot == i)
       local bg = is_hov and th.bg_hover or (is_exp_open and th.bg_active or th.bg)
-      local bd = (is_hov or is_exp_open) and th.border_hover or th.border
       draw_rounded_box(g, slot.x, slot.y, slot.w, slot.h, 8, bg, nil)
-      local tw = measure_w(slot.label, g)
-      local tx = slot.x + math.floor((slot.w - tw) / 2 + 0.5)
-      local ty = slot.y + math.floor((slot.h - lh) / 2 + 0.5)
-      g.text(tx, ty, slot.label, is_hov and th.text_hover or th.text, { scale = sc })
+      draw_centered_lines(slot, is_hov and th.text_hover or th.text)
     end
 
     -- Draw center target title badge
     local tr = lay.radial.title_rect
     draw_rounded_box(g, tr.x, tr.y, tr.w, tr.h, 6, th.title_bg, nil)
-    local title_tw = measure_w(self.title, g)
-    local ttx = tr.x + math.floor((tr.w - title_tw) / 2 + 0.5)
-    local tty = tr.y + math.floor((tr.h - lh) / 2 + 0.5)
-    g.text(ttx, tty, self.title, th.title_text, { scale = sc })
+    draw_centered_lines(tr, th.title_text)
 
     -- Draw Stage 2+ vertical panels
     for depth, p in ipairs(self.panels) do
@@ -737,17 +927,17 @@ function M.new(opts)
         local idx = (p.scroll or 0) + vi + 1
         local it = p.items[idx]
         if it then
-          local ry = p.y + ih + vi * self.panel_row_h
+          local ry = p.y + ih + vi * row_h
           local is_hov = (self.hovered_panel == depth and self.hovered_row == idx)
           local is_open_parent = (self.panels[depth + 1] and self.panels[depth + 1].parent_index == idx)
           if is_hov then
-            g.fill(p.x + 1, ry + 1, p.w - 2, self.panel_row_h - 2, th.bg_hover)
+            g.fill(p.x + 1, ry + 1, p.w - 2, row_h - 2, th.bg_hover)
             -- no hover outline
           elseif is_open_parent then
-            g.fill(p.x + 1, ry + 1, p.w - 2, self.panel_row_h - 2, th.bg_active)
+            g.fill(p.x + 1, ry + 1, p.w - 2, row_h - 2, th.bg_active)
           end
           local lbl = tostring(it.label or "")
-          local ty = ry + math.floor((self.panel_row_h - lh) / 2 + 0.5)
+          local ty = ry + math.floor((row_h - lh) / 2 + 0.5)
           g.text(p.x + self.panel_pad_x, ty, lbl, is_hov and th.text_hover or th.text, { scale = sc })
           if is_expandable(it) then
             local aw = measure_w(">", g)

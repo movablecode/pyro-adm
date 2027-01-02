@@ -212,6 +212,33 @@ function M.snap_idle_dir(dir)
   return "front_left"
 end
 
+--- Facing toward a fixed object, judged from the actor (not from fixed screen lines).
+--- Front three-quarter is the default (the actor's main display pose). Turn to back
+--- three-quarter only when the object is MUCH deeper than the actor.
+--- object = { x, base (floor contact y), face = "front"|"back" (override) }
+--- opts   = { depth_of = function(screen_y) -> floor depth in cm, back_cm = threshold }
+function M.object_facing_dir(actor_x, actor_y, object, opts)
+  opts = opts or {}
+  local left = (tonumber(object.x) or 0) < (tonumber(actor_x) or 0)
+  local depth = object.face
+  if depth ~= "front" and depth ~= "back" then
+    depth = "front"
+    local base, ay = object.base, tonumber(actor_y)
+    if base and ay then
+      local zo = opts.depth_of and opts.depth_of(base)
+      local za = opts.depth_of and opts.depth_of(ay)
+      if zo and za then
+        if zo - za > (opts.back_cm or 230) then depth = "back" end
+      elseif not opts.depth_of then
+        if ay - base > (opts.back_px or 60) then depth = "back" end
+      elseif not zo then
+        depth = "back" -- above the horizon: as deep as it gets
+      end
+    end
+  end
+  return depth .. (left and "_left" or "_right")
+end
+
 --- Pick a half-side facing direction toward `target` ({ x, y }) or freelook (70:30 front_left:back_left).
 --- Separates direction (who/what is watched) from action (talk/idle/etc.).
 function M.pick_facing_dir(actor, target, opts)
@@ -425,6 +452,9 @@ function M.new(def)
     speed = def.speed or 240,
     speed_cm_s = def.speed_cm_s,
     reach = def.reach or 90,
+    footprint = def.footprint,
+    footprint_rx = def.footprint_rx,
+    footprint_ry = def.footprint_ry,
     anchor_x = def.anchor_x or 0.5,
     anchor_y = def.anchor_y or 1.0,
     w = def.w or 80,
@@ -451,8 +481,82 @@ function M.new(def)
     frame_index = 1,
     frame_steps = {},
     color = def.color or 0x3A86FF,
-    queue = ActionQueue.new(),
+    autonomy = def.autonomy or "wallpaper",
+    autonomy_opts = def.autonomy_opts,
+    points_of_interest = def.points_of_interest,
+    queue = ActionQueue.new({ actor_id = def.id }),
   }
+
+  -- Lock & halt API shared identically by player and NPCs.
+  function a:lock_pop(owner)
+    return self.queue:lock_pop(owner)
+  end
+
+  function a:unlock_pop(owner)
+    return self.queue:unlock_pop(owner)
+  end
+
+  function a:is_pop_locked()
+    return self.queue:is_pop_locked()
+  end
+
+  function a:lock_push(owner)
+    return self.queue:lock_push(owner)
+  end
+
+  function a:unlock_push(owner)
+    return self.queue:unlock_push(owner)
+  end
+
+  function a:is_push_locked(by)
+    return self.queue:is_push_locked(by)
+  end
+
+  function a:lock(owner, opts)
+    opts = opts or {}
+    local do_pop = (opts.pop ~= false)
+    local do_push = (opts.push ~= false)
+    if do_pop then self.queue:lock_pop(owner) end
+    if do_push then self.queue:lock_push(owner) end
+    return true
+  end
+
+  function a:unlock(owner, opts)
+    opts = opts or {}
+    local do_pop = (opts.pop ~= false)
+    local do_push = (opts.push ~= false)
+    if do_pop then self.queue:unlock_pop(owner) end
+    if do_push then self.queue:unlock_push(owner) end
+    return true
+  end
+
+  function a:is_locked()
+    return self.queue:has_any_lock()
+  end
+
+  function a:locks_summary()
+    return self.queue:locks_summary()
+  end
+
+  --- Immediately stop the character's current action (standing idle).
+  --- Queued items remain unless opts.clear == true.
+  --- Uninterruptible actions require opts.force == true.
+  --- Refused while push-locked unless opts.by holds the lock.
+  function a:halt(ctx, opts)
+    local ok, res = self.queue:halt(ctx, opts)
+    if not ok then
+      return false, res
+    end
+    if not self.queue.active then
+      if self.override_clip then
+        self:clear_override()
+      end
+      if self.state ~= "idle" then
+        self:set_state("idle", self.dir)
+      end
+    end
+    return true, res
+  end
 
   -- Optional data-driven hub set (no hardcoded default list).
   if type(def.hubs) == "table" and #def.hubs > 0 then

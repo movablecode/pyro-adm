@@ -5,10 +5,12 @@
 
 local menu_mod = require("modules.menu")
 local presentation_mod = require("modules.presentation")
+local inventory_mod = require("modules.inventory")
+local dock_mod = require("modules.dock")
 
 local M = {}
 
-M.ROLES = { "actions", "choices", "speech", "inventory", "loop" }
+M.ROLES = { "actions", "choices", "speech", "inventory", "loop", "dock" }
 
 local ROLE_SET = {}
 for _, r in ipairs(M.ROLES) do ROLE_SET[r] = true end
@@ -280,6 +282,30 @@ function M.new(opts)
 
   reg:register("inventory", "popup", make_stub("팝업 소지품 — 예정"))
   reg:register("inventory", "bottom_panel", make_stub("classic_scumm 하단 소지품 패널 — docs/migration-plan.md"))
+  reg:register("inventory", "drawer", {
+    implemented = true,
+    hide_top_line = true,
+    create = function(inv_opts)
+      return inventory_mod.new(inv_opts)
+    end,
+    draw = function(g, W, H, snap, inst, load_img)
+      if inst and inst.inventory_drawer then
+        inst.inventory_drawer:draw(g, W, H, snap, inst, load_img)
+      end
+    end,
+  })
+
+  reg:register("dock", "corner_fan", {
+    implemented = true,
+    create = function(dock_opts)
+      return dock_mod.new(dock_opts)
+    end,
+    draw = function(g, W, H, snap, inst)
+      if inst and inst.dock then
+        inst.dock:draw(g, W, H, snap, inst)
+      end
+    end,
+  })
 
   -- Loop styles: control WHEN and HOW the world advances + what happens each turn.
   reg:register("loop", "realtime_fixed", {

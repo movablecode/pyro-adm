@@ -28,7 +28,7 @@ local function assert_eq(a, b, msg)
   end
 end
 
-print("=== pyro-adm v0.4.0 tests (standalone, 8-dir + v0.3 common motions + core loop) ===")
+print("=== pyro-adm v0.4.1 tests (standalone, 8-dir + v0.3 common motions + core loop + top-draw + font) ===")
 
 local adm = require("init")
 local world = require("modules.world")
@@ -155,7 +155,7 @@ test("actor v0.3: variants (random/sequence/first), rewind ping-pong, snap & cli
   local seq = { 2, 1, 2 }
   local si = 0
   local hero = actor_mod.new({
-    id = "bj",
+    id = "hero",
     dir = "front_left",
     rng = function(n)
       si = si + 1
@@ -731,11 +731,12 @@ test("pie menu: 4 fixed slots, more beside button, no outline/line draws, Esc la
   menu:open({ x = 640, y = 360, title = "Block", items = demo.items })
   local ok_dc, reason_dc = inst:dispatch_click(500, 560, "WALK")
   assert_eq(ok_dc, true)
-  assert_eq(reason_dc, "menu_blocked", "dispatch_click must be blocked while menu is open")
+  assert_eq(reason_dc, "close_all", "dispatch_click outside open menu must close menu instead of walking")
   for _ = 1, 10 do inst:update(1 / 60, false) end
   assert_eq(inst:player().x, px0, "player must not move while menu is open")
   assert_eq(inst:player().y, py0, "player must not move while menu is open")
   -- Outside click via on_mouse closes menu without queuing a walk click
+  menu:open({ x = 640, y = 360, title = "Block", items = demo.items })
   inst:on_mouse(10, 10, "left", true)
   assert_eq(menu:is_open(), false, "outside click should close menu")
   assert_eq(#inst.pending_clicks, 0, "closing click must not leak into pending world clicks")
@@ -1115,6 +1116,366 @@ test("loop style: realtime_fixed vs step produce identical world state", functio
   assert_eq(r_st.met_npc, r_rt.met_npc, "met_npc flag must match")
   assert_eq(r_st.room_cleared, r_rt.room_cleared, "room_cleared flag must match")
 end)
+
+test("draw order: bg -> midground -> actor -> world label -> dialog/choices -> menu -> cutscene (no double draw)", function()
+  local saved_pyro = _G.pyro
+  local log = {}
+  local sprites = {
+    bg = { id = "bg" },
+    actor = { id = "actor" },
+  }
+  _G.pyro = {
+    game = {
+      clear = function() end,
+      load_sprite = function(p)
+        if tostring(p):find("bg", 1, true) then return sprites.bg, 1280, 720 end
+        return sprites.actor, 64, 128
+      end,
+      sprite = function(sp)
+        if sp == sprites.bg then log[#log + 1] = "bg"
+        elseif sp == sprites.actor then log[#log + 1] = "actor" end
+      end,
+      fill = function() end,
+      rect = function() end,
+      line = function() end,
+      text = function(_x, _y, s)
+        local t = tostring(s or "")
+        if t:find("%[idle/", 1) then
+          log[#log + 1] = "world_label"
+        elseif t == "hello_dialog" then
+          log[#log + 1] = "dialog"
+        elseif t == "1. opt_a" then
+          log[#log + 1] = "choices"
+        elseif t == "PIE_BTN" then
+          log[#log + 1] = "menu"
+        elseif t == "CS_TEXT" then
+          log[#log + 1] = "cutscene"
+        end
+      end,
+    },
+  }
+
+  local inst = adm.new({ debug_output_title = "Debug Output: draw-order", show_debug = false })
+  assert_eq(adm.VERSION, "0.5.0")
+  local ok_lp, err_lp = inst:load_pack(ROOT .. "/samples/adm-dummy-quest")
+  assert(ok_lp, err_lp)
+  inst.menu = adm.modules.menu.new({ screen_w = 1280, screen_h = 720 })
+  inst.cutscene = adm.modules.cutscene.new({})
+
+  -- Legacy game calls menu:draw and cutscene:draw inside midground_draw; ADM must suppress duplicates.
+  inst.midground_draw = function(g, W, H)
+    log[#log + 1] = "midground"
+    inst.menu:draw(g, W, H)
+    inst.cutscene:draw(g, W, H)
+  end
+
+  inst:say("player", "hello_dialog")
+  inst:ask({ { id = "a", text = "opt_a" } }, function() end, { speaker = "player" })
+  assert(inst.menu:open({ x = 640, y = 360, title = "M", items = { { id = "p", label = "PIE_BTN" } } }))
+  assert(inst.cutscene:start({ id = "c", steps = { { id = "s1", dialogue = { speaker = "S", text = "CS_TEXT" } } } }))
+
+  inst:render()
+
+  local function first_idx(tag)
+    for i, v in ipairs(log) do if v == tag then return i end end
+    return nil
+  end
+  local function count_tag(tag)
+    local n = 0
+    for _, v in ipairs(log) do if v == tag then n = n + 1 end end
+    return n
+  end
+
+  local i_bg = first_idx("bg")
+  local i_mid = first_idx("midground")
+  local i_act = first_idx("actor")
+  local i_lbl = first_idx("world_label")
+  local i_dlg = first_idx("dialog")
+  local i_ch = first_idx("choices")
+  local i_menu = first_idx("menu")
+  local i_cs = first_idx("cutscene")
+
+  assert(i_bg and i_mid and i_act and i_lbl and i_dlg and i_ch and i_menu and i_cs,
+    "all layers must be drawn: " .. table.concat(log, ","))
+  assert(i_bg < i_mid, "bg before midground")
+  assert(i_mid < i_act, "midground before actor")
+  assert(i_act < i_lbl, "actor before world label")
+  assert(i_lbl < i_dlg, "world label before dialog")
+  assert(i_dlg < i_ch, "dialog before choices")
+  assert(i_ch < i_menu, "choices before menu")
+  assert(i_menu < i_cs, "menu before cutscene")
+
+  -- Menu and cutscene must NOT be drawn twice despite midground_draw calling them
+  assert_eq(count_tag("menu"), 1, "menu button must be drawn exactly once")
+  assert_eq(count_tag("cutscene"), 1, "cutscene text must be drawn exactly once")
+
+  _G.pyro = saved_pyro
+end)
+
+test("font declaration: API present uses load_font/set_font, text_width & line_h", function()
+  local saved_pyro = _G.pyro
+  local loaded = {}
+  local active_font = nil
+  local tw_calls = 0
+  _G.pyro = {
+    game = {
+      clear = function() end,
+      fill = function() end,
+      rect = function() end,
+      line = function() end,
+      text = function() end,
+      sprite = function() end,
+      load_font = function(path, size, opts)
+        loaded[#loaded + 1] = { path = path, size = size, opts = opts }
+        return "FONT_H1", 14 -- custom line_h = 14
+      end,
+      set_font = function(h)
+        active_font = h
+        return true
+      end,
+      text_width = function(str, opts)
+        tw_calls = tw_calls + 1
+        local sc = (opts and opts.scale) or 1
+        return #tostring(str or "") * 10 * sc
+      end,
+    },
+  }
+
+  local inst = adm.new({ debug_output_title = "Debug Output: font-on" })
+  inst.menu = adm.modules.menu.new({ screen_w = 1280, screen_h = 720 })
+  local ok_sc = inst.scene.setup({
+    style = "modern",
+    font = { path = "fonts/Test.ttf", size = 11, scale = 2 },
+  })
+  assert(ok_sc, "scene.setup with font must succeed")
+  assert_eq(#loaded, 1)
+  assert_eq(loaded[1].path, "fonts/Test.ttf")
+  assert_eq(loaded[1].size, 11)
+  assert_eq(active_font, "FONT_H1")
+  assert_eq(inst._font.active, true)
+  assert_eq(inst._font.line_h, 14)
+  assert_eq(inst._font.scale, 2)
+
+  -- Presentation layout uses custom line_h (14 * 2 = 28) & g.text_width (10 * len * scale)
+  local pres = adm.modules.presentation
+  local lay = pres.compute_box_overhead_layout("ABCD", 640, 360, 1280, 720, {
+    scale = inst._font.scale,
+    line_h = inst._font.line_h,
+  }, _G.pyro.game)
+  assert_eq(lay.line_h, 28, "box_overhead line_h must be font line_h * scale")
+  assert_eq(lay.w, 80, "box_overhead width must come from g.text_width (4 * 10 * 2)")
+  assert(tw_calls > 0, "g.text_width must be called")
+
+  -- Menu layout uses font line_h & text_width
+  assert(inst.menu:open({ x = 640, y = 360, title = "TT", items = { { id = "a", label = "WXYZ" } } }))
+  local slot1 = inst.menu.last_layout.radial.slots[1]
+  assert_eq(slot1.h, 28 + 12, "menu button height must expand for custom font line_h")
+  assert_eq(slot1.w, 80 + inst.menu.btn_pad_x * 2, "menu button width must come from g.text_width")
+
+  _G.pyro = saved_pyro
+end)
+
+test("font declaration: API missing or failing fails open and warns once", function()
+  local saved_pyro = _G.pyro
+  -- Case 1: API missing
+  _G.pyro = { game = { clear = function() end, fill = function() end, rect = function() end, line = function() end, text = function() end, sprite = function() end } }
+  local warns1 = {}
+  local inst1 = adm.new({ debug_output_title = "Debug Output: font-missing" })
+  inst1.dbg.warn = function(_self, msg) warns1[#warns1 + 1] = msg end
+  assert(inst1.scene.setup({ font = { path = "fonts/Missing.ttf", size = 11, scale = 2 } }))
+  assert(inst1.scene.setup({ font = { path = "fonts/Missing.ttf", size = 11, scale = 2 } }))
+  assert_eq(inst1._font.active, false, "missing API must fail open to built-in font")
+  assert_eq(#warns1, 1, "missing font API must warn exactly once")
+
+  -- Case 2: load_font fails
+  _G.pyro = {
+    game = {
+      load_font = function() return nil, "file not found" end,
+      set_font = function() return true end,
+    },
+  }
+  local warns2 = {}
+  local inst2 = adm.new({ debug_output_title = "Debug Output: font-fail" })
+  inst2.dbg.warn = function(_self, msg) warns2[#warns2 + 1] = msg end
+  assert(inst2.scene.setup({ font = { path = "fonts/Bad.ttf", size = 11, scale = 2 } }))
+  assert(inst2.scene.setup({ font = { path = "fonts/Bad.ttf", size = 11, scale = 2 } }))
+  assert_eq(inst2._font.active, false, "failed load_font must fail open to built-in font")
+  assert_eq(#warns2, 1, "failed load_font must warn exactly once")
+
+  _G.pyro = saved_pyro
+end)
+
+-- say/ask take one table; face = script override of the facing rule
+do
+  local dialog_mod = require("modules.dialog")
+  local function actor(dir)
+    return { x = 100, y = 500, dir = dir, state = "idle",
+      set_state = function(self, s, d) self.state = s; if d then self.dir = d end end }
+  end
+  local function run(name, fn)
+    local ok, err = pcall(fn)
+    if ok then passed = passed + 1; print("  [PASS] " .. name)
+    else failed = failed + 1; print("  [FAIL] " .. name .. ": " .. tostring(err)) end
+  end
+  run("say face: back keeps the side, full hub is used as is, handler can take over", function()
+    local a = actor("front_right")
+    local d = dialog_mod.new({ actors = { a = a }, player_id = "a" })
+    d:say("a", "x", { face = "back" })
+    assert(a.dir == "back_right", a.dir)
+    d:say("a", "x", { face = "front_left" })
+    assert(a.dir == "front_left", a.dir)
+    local asked
+    d.ctx.on_face = function(_, dir) asked = dir; return true end
+    d:say("a", "x", { face = "back" })
+    assert(asked == "back_left" and a.dir == "front_left", tostring(asked) .. " " .. a.dir)
+  end)
+  run("say/ask accept one table", function()
+    local a = adm.new({ debug_output_title = "Debug Output: say-table" })
+    local got = {}
+    a.dialog.say = function(_, who, text, o) got.say = { who, text, o.face } end
+    a.dialog.ask = function(_, list, cb, o) got.ask = { #list, type(cb), o.speaker, o.face } end
+    a:say({ who = "hero", text = "hi", face = "back" })
+    a:ask({ choices = { "a", "b" }, on_pick = function() end, who = "hero", face = "front" })
+    assert(got.say[1] == "hero" and got.say[2] == "hi" and got.say[3] == "back")
+    assert(got.ask[1] == 2 and got.ask[2] == "function" and got.ask[3] == "hero" and got.ask[4] == "front")
+  end)
+end
+
+do
+  local idle = require("modules.idle")
+  local ok, err = pcall(function()
+    local s = idle.new({ plain = { front = { "p" }, back = { "q" } }, bored = { front = { "b" } },
+      very_bored = { front = { "v" } }, signature = { front = { "s" } } })
+    local function r() return 0 end
+    local function at(sec) s:update(sec); local _, tier = s:pick("front", r); return tier end
+    assert(at(10) == "plain")
+    assert(at(35) == "bored")          -- quiet 45 s
+    assert(at(5) == "plain")           -- minimum spacing
+    assert(at(55) == "very_bored")     -- quiet 105 s
+    assert(at(80) == "signature")      -- quiet 185 s
+    s:touch(); assert(at(10) == "plain")
+  end)
+  if ok then passed = passed + 1; print("  [PASS] idle tiers get rarer")
+  else failed = failed + 1; print("  [FAIL] idle tiers: " .. tostring(err)) end
+end
+do
+  local mech_tests = require("tests.test_mechanisms")
+  mech_tests(adm, test, assert_eq, assert_near)
+end
+do
+  local lock_tests = require("tests.test_locks")
+  lock_tests(adm, test, assert_eq)
+end
+do
+  local rc_tests = require("tests.test_restart_and_click_dispatch")
+  rc_tests(adm, test, assert_eq)
+end
+
+test("radial menu: UTF-8 wrap, outward push, screen clamp, and taller-box hit test", function()
+  local menu_mod = require("modules.menu")
+  local gs_mod = require("modules.game_settings")
+  local defs = gs_mod.defaults()
+  assert(defs.ui and type(defs.ui.menu_btn_max_w_px) == "number", "ui.menu_btn_max_w_px default missing")
+
+  local function overlap(a, b)
+    return a.x < b.x + b.w and a.x + a.w > b.x and a.y < b.y + b.h and a.y + a.h > b.y
+  end
+  local function valid_utf8(s)
+    local i, len = 1, #s
+    while i <= len do
+      local b1 = s:byte(i)
+      if b1 < 0x80 then
+        i = i + 1
+      elseif b1 >= 0xC2 and b1 <= 0xDF then
+        if i + 1 > len then return false end
+        local b2 = s:byte(i + 1)
+        if b2 < 0x80 or b2 > 0xBF then return false end
+        i = i + 2
+      elseif b1 >= 0xE0 and b1 <= 0xEF then
+        if i + 2 > len then return false end
+        local b2, b3 = s:byte(i + 1, i + 2)
+        if b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF then return false end
+        i = i + 3
+      elseif b1 >= 0xF0 and b1 <= 0xF4 then
+        if i + 3 > len then return false end
+        local b2, b3, b4 = s:byte(i + 1, i + 3)
+        if b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF or b4 < 0x80 or b4 > 0xBF then return false end
+        i = i + 4
+      else
+        return false
+      end
+    end
+    return true
+  end
+
+  local cases = {
+    { title = "Long Object Label", items = {
+      { label = "Inspect" },
+      { label = "Open Gently" },
+      { label = "Supercalifragilistic" },
+      { label = "More Options" },
+    }},
+    { title = "긴 이름표 테스트", items = {
+      { label = "보기" },
+      { label = "열어 보기" },
+      { label = "띄어쓰기없는아주긴단어" },
+      { label = "더보기" },
+    }},
+  }
+  local positions = {
+    { 640, 360 }, { 0, 0 }, { 1280, 0 }, { 0, 720 }, { 1280, 720 },
+  }
+
+  for _, c in ipairs(cases) do
+    for _, pos in ipairs(positions) do
+      local m = menu_mod.new({
+        screen_w = 1280,
+        screen_h = 720,
+        radius = defs.ui.menu_radius_px,
+        margin = defs.ui.menu_margin_px,
+        btn_min_w = defs.ui.menu_btn_min_w_px,
+        btn_max_w = defs.ui.menu_btn_max_w_px,
+        btn_h = defs.ui.menu_btn_h_px,
+      })
+      local picked = nil
+      m:open({ x = pos[1], y = pos[2], title = c.title, items = c.items, on_select = function(it) picked = it.label end })
+      local lay = m:relayout()
+      local boxes = { lay.radial.title_rect }
+      for _, sl in ipairs(lay.radial.slots) do boxes[#boxes + 1] = sl end
+      for _, r in ipairs(boxes) do
+        assert(r.x >= 0 and r.y >= 0 and r.x + r.w <= 1280 and r.y + r.h <= 720, "box left screen")
+        assert(r.w <= defs.ui.menu_btn_max_w_px, "box exceeded max width")
+        for _, ln in ipairs(r.lines or {}) do assert(valid_utf8(ln), "invalid utf8 line") end
+      end
+      for i = 1, #boxes do
+        for j = i + 1, #boxes do
+          assert(not overlap(boxes[i], boxes[j]), "radial boxes must not overlap")
+        end
+      end
+      assert(#lay.radial.title_rect.lines >= 2, "long title should wrap")
+      -- Hit test at bottom edge of wrapped slot 2
+      local s2 = lay.radial.slots[2]
+      assert(#s2.lines >= 1)
+      m:on_mouse_move(s2.x + math.floor(s2.w / 2), s2.y + s2.h - 1, true)
+      assert_eq(m.hovered_slot, 2, "hover bottom edge of wrapped slot 2")
+      m:on_mouse(s2.x + math.floor(s2.w / 2), s2.y + s2.h - 1, "left", true)
+      assert_eq(picked, s2.label, "click bottom edge of wrapped slot 2")
+    end
+  end
+end)
+
+for _, extra in ipairs({
+  "tests/test_slider.lua",
+  "tests/test_talk_turn.lua",
+  "tests/test_click_stuck.lua",
+  "tests/test_lock_lifetime.lua",
+  "tests/test_dock_quit.lua",
+  "tests/test_turn_wait_click.lua",
+}) do
+  test("suite: " .. extra, function()
+    dofile(ROOT .. "/" .. extra)
+  end)
+end
 
 print(string.format("=== Result: %d passed, %d failed ===", passed, failed))
 if failed > 0 then os.exit(1) end

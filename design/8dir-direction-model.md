@@ -1,6 +1,6 @@
 # ADM 8방향 모션 방향 모델 메모 (v0.2.0)
 
-2026-12-30. 근거: [23-sprite-spec-v0.2.md](file:///home/bc/.openclaw/workspace-bc-l3m/blueprint/drascula/23-sprite-spec-v0.2.md).
+2026-12-30. 근거: sprite spec v0.2 (`23-sprite-spec-v0.2.md`).
 
 ## 방향 체계
 캐릭터 기본 모션은 **8방향** = 생성 원본 5방향 + 좌우 반전(flip) 3방향. 원본은 화면 왼쪽 기준이다.

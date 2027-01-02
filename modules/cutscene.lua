@@ -5,6 +5,8 @@
 -- pyro.sound SFX & music start/stop (fail-open when no audio device exists).
 -- Fixed 60 Hz tick semantics; blocks world input while active.
 
+local presentation_mod = require("modules.presentation")
+
 local M = {}
 
 local DEFAULT_FIXED_DT = 1 / 60
@@ -157,7 +159,13 @@ function M.new(opts)
     fixed_dt = opts.fixed_dt or DEFAULT_FIXED_DT,
     on_finish = opts.on_finish,
     on_step = opts.on_step,
+    on_line = opts.on_line,
     dbg = opts.dbg,
+    font_scale = opts.font_scale or nil,
+    font_line_h = opts.font_line_h or nil,
+    video_load_sprite = opts.video_load_sprite,
+    video_free_sprite = opts.video_free_sprite,
+    inst = opts.inst,
 
     active = false,
     id = nil,
@@ -172,6 +180,9 @@ function M.new(opts)
     panels = {},
     sfx_text = nil,
     dialogue = nil,
+    narration = nil,
+    video = nil,
+    last_video_stats = nil,
     bg_dim = nil,
     shake = { amp = 0, duration = 0, t = 0, ox = 0, oy = 0 },
     pause_remaining = 0,
@@ -293,8 +304,178 @@ function M.new(opts)
     end
   end
 
+  local function free_video_sprite(sp)
+    if not sp then return false end
+    if type(c.video_free_sprite) == "function" then
+      pcall(c.video_free_sprite, sp)
+      return true
+    end
+    if pyro and pyro.game and type(pyro.game.free_sprite) == "function" then
+      pcall(pyro.game.free_sprite, sp)
+      return true
+    end
+    return false
+  end
+
+  local function load_video_sprite(path, fallback_load_img)
+    if not path then return nil end
+    if type(c.video_load_sprite) == "function" then
+      local ok, sp, sw, sh = pcall(c.video_load_sprite, path)
+      if ok and sp then return sp, sw, sh, true end
+      return nil
+    end
+    if pyro and pyro.game and type(pyro.game.load_sprite) == "function" then
+      local ok, sp, sw, sh = pcall(pyro.game.load_sprite, path)
+      if ok and sp then return sp, sw, sh, true end
+      return nil
+    end
+    if type(fallback_load_img) == "function" then
+      local sp, sw, sh = fallback_load_img(path)
+      if sp then return sp, sw, sh, false end
+    end
+    return nil
+  end
+
+  local function free_video_anim(h)
+    if not h then return false end
+    if pyro and pyro.game and type(pyro.game.free_anim) == "function" then
+      pcall(pyro.game.free_anim, h)
+      return true
+    end
+    if pyro and pyro.game and type(pyro.game.free_sprite) == "function" then
+      pcall(pyro.game.free_sprite, h)
+      return true
+    end
+    return false
+  end
+
+  local function load_video_anim(path)
+    if not path then return nil end
+    if pyro and pyro.game and type(pyro.game.load_anim) == "function" then
+      local ok, h, sw, sh, fc, delays = pcall(pyro.game.load_anim, path)
+      if ok and h then return h, sw, sh, fc, delays end
+    end
+    return nil
+  end
+
+  local function free_video()
+    local v = c.video
+    if not v then return 0 end
+    local freed_now = 0
+    if v.anim_handle then
+      if free_video_anim(v.anim_handle) then
+        freed_now = freed_now + 1
+      end
+      v.anim_handle = nil
+    end
+    for idx, entry in pairs(v.sprites) do
+      if entry and entry.owned and entry.sp then
+        if free_video_sprite(entry.sp) then
+          freed_now = freed_now + 1
+        end
+      end
+      v.sprites[idx] = nil
+    end
+    v.frees_total = v.frees_total + freed_now
+    c.last_video_stats = {
+      dir = v.dir,
+      apng = v.apng_path,
+      count = v.count,
+      fps = v.fps,
+      elapsed = v.elapsed,
+      cur_target_idx = v.cur_target_idx,
+      last_shown_idx = v.last_shown_idx,
+      finished_playback = v.finished_playback,
+      loads_total = v.loads_total,
+      frees_total = v.frees_total,
+      max_loads_single_draw = v.max_loads_single_draw,
+    }
+    c.video = nil
+    return freed_now
+  end
+
+  local function init_video_step(step)
+    local vd = step.video
+    local dir = tostring(vd.dir or "")
+    local pattern = tostring(vd.pattern or "f_%03d.png")
+    local count = math.max(1, math.floor(tonumber(vd.count) or 1))
+    local fps = math.max(1, tonumber(vd.fps) or 24)
+    local vw = tonumber(vd.w) or 854
+    local vh = tonumber(vd.h) or 480
+    local start_index = math.floor(tonumber(vd.start_index) or 1)
+    local prefetch_ahead = math.max(1, math.floor(tonumber(vd.prefetch_ahead) or 6))
+    local max_loads_per_draw = math.max(1, math.floor(tonumber(vd.max_loads_per_draw) or 3))
+    -- close by itself this long after the last frame (seconds); false keeps the last frame until a click
+    local auto_close = vd.auto_close
+    if auto_close == nil then auto_close = 1.2 end
+
+    local raw_lines = step.lines or vd.lines or {}
+    local lines = {}
+    if type(raw_lines) == "table" then
+      for _, ln in ipairs(raw_lines) do
+        if type(ln) == "table" then
+          lines[#lines + 1] = {
+            at = tonumber(ln.at) or 0,
+            who = ln.who or ln.speaker or "",
+            speaker = ln.who or ln.speaker or "",
+            text = ln.text or "",
+            color = ln.color or "#FFFFFF",
+          }
+        end
+      end
+      table.sort(lines, function(a, b) return a.at < b.at end)
+    end
+
+    local paths = {}
+    for i = 1, count do
+      local fname = string.format(pattern, start_index + i - 1)
+      paths[i] = join_path(c.asset_base, join_path(dir, fname))
+    end
+
+    local apng_path = nil
+    if type(vd.apng) == "string" and vd.apng ~= "" then
+      apng_path = join_path(c.asset_base, vd.apng)
+    end
+
+    c.video = {
+      dir = dir,
+      apng_path = apng_path,
+      anim_handle = nil,
+      anim_failed = false,
+      pattern = pattern,
+      count = count,
+      fps = fps,
+      w = vw,
+      h = vh,
+      start_index = start_index,
+      duration = math.max(0, (count - 1) / fps),
+      prefetch_ahead = prefetch_ahead,
+      auto_close = auto_close,
+      max_loads_per_draw = max_loads_per_draw,
+      lines = lines,
+      paths = paths,
+      sprites = {},
+      failed = {},
+      elapsed = 0,
+      cur_target_idx = 1,
+      last_shown_idx = nil,
+      finished_playback = false,
+      loads_total = 0,
+      loads_last_draw = 0,
+      max_loads_single_draw = 0,
+      frees_total = 0,
+    }
+    if step.bg_dim == nil then
+      c.bg_dim = "#08080EE0"
+    end
+  end
+
   local function apply_step(step)
     c.step_time = 0
+    if c.video then
+      free_video()
+    end
+    c.narration = nil
     if step.clear_panels then
       c.panels = {}
     end
@@ -390,27 +571,79 @@ function M.new(opts)
       c.pause_remaining = 0
     end
 
-    -- Dialogue (speech bubble + optional face icon)
+    -- Dialogue (narration box or speech bubble + optional face icon)
     if type(step.dialogue) == "table" then
       local dl = step.dialogue
-      local face_path = nil
-      if dl.face or dl.fallback_face then
-        face_path = c:resolve_image(dl.face, dl.fallback_face)
+      local spk = dl.speaker or dl.who or ""
+      local is_nar = presentation_mod.is_narration(spk) or (dl.narration == true)
+      if is_nar then
+        local base_sc = math.max(presentation_mod.NARRATION_SCALE, math.floor(tonumber(c.font_scale) or presentation_mod.NARRATION_SCALE))
+        local nar_layout = presentation_mod.compute_narration_layout(1280, 720, {
+          width = dl.w or dl.width,
+          scale = base_sc,
+          line_h = c.font_line_h,
+          max_lines = dl.max_lines,
+        })
+        local g_metrics = pyro and pyro.game
+        local pages = presentation_mod.paginate_narration(dl.text or "", nar_layout.inner_w, base_sc, nar_layout.max_lines, g_metrics)
+        c.dialogue = {
+          speaker = spk,
+          text = dl.text or "",
+          is_narration = true,
+          color = dl.color or presentation_mod.NARRATION_TEXT_COLOR,
+          bg_color = dl.bg_color or presentation_mod.NARRATION_BG,
+        }
+        c.narration = {
+          pages = pages,
+          page_index = 1,
+          revealed_chars = 0,
+          reveal_accum = 0,
+          cps = tonumber(dl.cps) or presentation_mod.NARRATION_CPS,
+          page_complete = (pages[1].char_count == 0),
+          scale = base_sc,
+          line_h = c.font_line_h,
+          color = dl.color or presentation_mod.NARRATION_TEXT_COLOR,
+          bg_color = dl.bg_color or presentation_mod.NARRATION_BG,
+          width = nar_layout.box_w,
+          text = dl.text or "",
+        }
+        if type(c.on_line) == "function" then
+          c.on_line({ speaker = spk, speaker_name = "", text = dl.text or "", is_narration = true, color = c.dialogue.color })
+        end
+      else
+        local face_path = nil
+        if dl.face or dl.fallback_face then
+          face_path = c:resolve_image(dl.face, dl.fallback_face)
+        end
+        c.dialogue = {
+          speaker = spk,
+          text = dl.text or "",
+          color = dl.color or "#FFFFFF",
+          face = face_path,
+          face_size = tonumber(dl.face_size) or (dl.large_face and 220 or 116),
+          large_face = (dl.large_face == true),
+          x = dl.x,
+          y = dl.y,
+          w = dl.w,
+          -- "speech" = look like in-game speech; anything else = comic bubble (the default)
+          style = dl.style, explicit_bubble = (dl.bubble_bg ~= nil),
+          bubble_bg = dl.bubble_bg or "#FFFDF7F2",
+          bubble_border = dl.bubble_border or "#14121C",
+          text_color = dl.text_color or "#1A1824",
+        }
+        if type(c.on_line) == "function" then
+          c.on_line({ speaker = spk, speaker_name = spk, text = dl.text or "", is_narration = false, color = c.dialogue.color })
+        end
       end
-      c.dialogue = {
-        speaker = dl.speaker or "",
-        text = dl.text or "",
-        color = dl.color or "#FFFFFF",
-        face = face_path,
-        face_size = tonumber(dl.face_size) or (dl.large_face and 220 or 116),
-        large_face = (dl.large_face == true),
-        x = dl.x,
-        y = dl.y,
-        w = dl.w,
-        bubble_bg = dl.bubble_bg or "#FFFDF7F2",
-        bubble_border = dl.bubble_border or "#14121C",
-        text_color = dl.text_color or "#1A1824",
-      }
+    end
+
+    -- Video (FMV image sequence, modal, incremental load, hold last frame until click)
+    if type(step.video) == "table" then
+      c.panels = {}
+      c.sfx_text = nil
+      c.dialogue = nil
+      c.narration = nil
+      init_video_step(step)
     end
 
     c.history[#c.history + 1] = {
@@ -436,8 +669,27 @@ function M.new(opts)
 
   function c:start(spec, start_opts)
     start_opts = start_opts or {}
-    if type(spec) ~= "table" or type(spec.steps) ~= "table" or #spec.steps == 0 then
+    if type(spec) ~= "table" then
       return false, "invalid_cutscene_spec"
+    end
+    -- Allow standalone video element: { video = { ... }, lines = { ... }, ... }
+    if type(spec.steps) ~= "table" and type(spec.video) == "table" then
+      spec = {
+        id = spec.id or "video",
+        title = spec.title or spec.id or "video",
+        set_flags = spec.set_flags,
+        clear_flags = spec.clear_flags,
+        give_items = spec.give_items,
+        take_items = spec.take_items,
+        effects = spec.effects,
+        steps = { spec },
+      }
+    end
+    if type(spec.steps) ~= "table" or #spec.steps == 0 then
+      return false, "invalid_cutscene_spec"
+    end
+    if self.video then
+      free_video()
     end
     self.active = true
     self.id = spec.id or "cutscene"
@@ -451,19 +703,62 @@ function M.new(opts)
     self.panels = {}
     self.sfx_text = nil
     self.dialogue = nil
+    self.narration = nil
     self.bg_dim = nil
     self.shake = { amp = 0, duration = 0, t = 0, ox = 0, oy = 0 }
     self.pause_remaining = 0
     self.history = {}
     self.skipped = false
+    if self._locked_ids then
+      local prev_inst = self._lock_inst or self.inst
+      if prev_inst then
+        for _, id in ipairs(self._locked_ids) do
+          if type(prev_inst.unlock_character) == "function" then
+            prev_inst:unlock_character(id, "cutscene")
+          end
+        end
+      end
+      self._locked_ids = nil
+      self._lock_inst = nil
+    end
     self._call_on_finish = start_opts.on_finish or self.on_finish
+    local inst_ref = start_opts.inst or self.inst
+    self._lock_inst = inst_ref
+    self._locked_ids = {}
+    if inst_ref and inst_ref.actors then
+      local list = spec.participants
+      if type(list) == "table" and #list > 0 then
+        for _, id in ipairs(list) do
+          if inst_ref.actors[id] then
+            inst_ref:lock_character(id, "cutscene")
+            self._locked_ids[#self._locked_ids + 1] = id
+          end
+        end
+      elseif inst_ref.player_id and inst_ref.actors[inst_ref.player_id] then
+        inst_ref:lock_character(inst_ref.player_id, "cutscene")
+        self._locked_ids[#self._locked_ids + 1] = inst_ref.player_id
+      end
+    end
     log_info("[cutscene] start: " .. tostring(self.id))
     return self:advance()
   end
 
   function c:finish(was_skipped)
-    if not self.active then return false end
+    if not self.active and not self._locked_ids then return false end
     stop_music("music")
+    if self.video then
+      free_video()
+    end
+    local inst_ref = self._lock_inst or self.inst
+    if inst_ref and self._locked_ids then
+      for _, id in ipairs(self._locked_ids) do
+        if type(inst_ref.unlock_character) == "function" then
+          inst_ref:unlock_character(id, "cutscene")
+        end
+      end
+    end
+    self._locked_ids = nil
+    self._lock_inst = nil
     local cb = self._call_on_finish
     local finished_id = self.id
     self.active = false
@@ -473,6 +768,7 @@ function M.new(opts)
     self.panels = {}
     self.sfx_text = nil
     self.dialogue = nil
+    self.narration = nil
     self.bg_dim = nil
     self.shake = { amp = 0, duration = 0, t = 0, ox = 0, oy = 0 }
     self.pause_remaining = 0
@@ -491,8 +787,33 @@ function M.new(opts)
     return self:finish(true)
   end
 
+  function c:cancel()
+    if not self.active and not self._locked_ids then return false end
+    self._call_on_finish = nil
+    return self:finish(true)
+  end
+
   function c:advance()
     if not self.active or not self.steps then return false end
+    -- Narration: first click/Space completes current page; second advances page or step.
+    if self.narration and self.narration.pages then
+      local nar = self.narration
+      local page = nar.pages[nar.page_index]
+      if page and not nar.page_complete and nar.revealed_chars < page.char_count then
+        nar.revealed_chars = page.char_count
+        nar.reveal_accum = page.char_count
+        nar.page_complete = true
+        return true
+      end
+      if nar.page_index < #nar.pages then
+        nar.page_index = nar.page_index + 1
+        local next_page = nar.pages[nar.page_index]
+        nar.revealed_chars = 0
+        nar.reveal_accum = 0
+        nar.page_complete = (not next_page or next_page.char_count == 0)
+        return true
+      end
+    end
     self.step_index = self.step_index + 1
     local step = self.steps[self.step_index]
     if not step then
@@ -506,7 +827,15 @@ function M.new(opts)
   function c:on_mouse(_x, _y, _button, pressed)
     if not self.active then return false end
     if pressed then
-      self:advance()
+      if self.video then
+        if self.steps and self.step_index < #self.steps then
+          self:advance()
+        else
+          self:skip()
+        end
+      else
+        self:advance()
+      end
     end
     return true
   end
@@ -518,7 +847,11 @@ function M.new(opts)
       if k == "escape" or k == "esc" then
         self:skip()
       elseif k == "space" or k == "enter" or k == "return" then
-        self:advance()
+        if self.video then
+          self:skip()
+        else
+          self:advance()
+        end
       end
     end
     return true
@@ -598,9 +931,42 @@ function M.new(opts)
       end
     end
 
-    -- Auto-advance when step duration expires (unless wait_click-only)
+    -- Update video frame target from elapsed world time (holds last frame until click)
+    if c.video then
+      local v = c.video
+      v.elapsed = c.step_time
+      local target = math.floor(v.elapsed * v.fps) + 1
+      if target < 1 then target = 1 end
+      if target >= v.count then
+        target = v.count
+        v.finished_playback = true
+      end
+      v.cur_target_idx = target
+    end
+
+    -- Update narration typewriter reveal (never auto-advances)
+    if c.narration and c.narration.pages then
+      local nar = c.narration
+      local page = nar.pages[nar.page_index]
+      if page and not nar.page_complete then
+        nar.reveal_accum = (nar.reveal_accum or 0) + dt * (nar.cps or presentation_mod.NARRATION_CPS)
+        nar.revealed_chars = math.min(page.char_count, math.floor(nar.reveal_accum))
+        if nar.revealed_chars >= page.char_count then
+          nar.page_complete = true
+        end
+      end
+    end
+
+    local v = c.video
+    if v and v.finished_playback and v.auto_close ~= false
+      and c.step_time >= v.count / v.fps + (tonumber(v.auto_close) or 1.2) then
+      c:advance()
+      return
+    end
+
+    -- Auto-advance when step duration expires (unless video or narration step)
     local step = c.steps and c.steps[c.step_index]
-    if step and step.duration and tonumber(step.duration) and tonumber(step.duration) > 0 then
+    if step and not c.video and not c.narration and step.duration and tonumber(step.duration) and tonumber(step.duration) > 0 then
       if c.step_time >= tonumber(step.duration) then
         c:advance()
       end
@@ -624,14 +990,150 @@ function M.new(opts)
 
   -- Draw cutscene overlay using pyro.game primitives & sprite loader
   function c:draw(g, W, H, load_img)
+    if self._adm_defer_draw then return end
     if not self.active or not g then return end
     local w_scr = W or 1280
     local h_scr = H or 720
     local ox = self.shake.ox or 0
     local oy = self.shake.oy or 0
+    local base_sc = math.max(1, math.min(8, math.floor(tonumber(self.font_scale) or 1)))
+    local custom_lh = tonumber(self.font_line_h)
+    local function line_h_for(sc)
+      if custom_lh and custom_lh > 0 then
+        return math.max(1, math.floor(custom_lh * sc + 0.5))
+      end
+      return 16 * sc
+    end
 
     if self.bg_dim then
       g.fill(0, 0, w_scr, h_scr, self.bg_dim)
+    end
+
+    -- Video (FMV: prefer lazy APNG via load_anim when available; fallback to image sequence)
+    if self.video then
+      local v = self.video
+      v.loads_last_draw = 0
+      local vx = math.floor((w_scr - v.w) * 0.5 + ox + 0.5)
+      local vy = math.floor((h_scr - v.h) * 0.5 + oy + 0.5)
+
+      local use_apng = false
+      if v.apng_path and not v.anim_failed and (pyro and pyro.game and type(pyro.game.load_anim) == "function") then
+        if not v.anim_handle then
+          local ah, sw, sh, fc = load_video_anim(v.apng_path)
+          if ah then
+            v.anim_handle = ah
+            v.loads_last_draw = 1
+            v.loads_total = v.loads_total + 1
+            if v.loads_last_draw > v.max_loads_single_draw then
+              v.max_loads_single_draw = v.loads_last_draw
+            end
+            if fc and fc > 0 then v.count = fc end
+            if sw and sw > 0 then v.w = sw end
+            if sh and sh > 0 then v.h = sh end
+          else
+            v.anim_failed = true
+          end
+        end
+        if v.anim_handle then
+          use_apng = true
+          local fi = math.max(1, math.min(v.count, v.cur_target_idx or 1))
+          v.last_shown_idx = fi
+          vx = math.floor((w_scr - v.w) * 0.5 + ox + 0.5)
+          vy = math.floor((h_scr - v.h) * 0.5 + oy + 0.5)
+          g.sprite(v.anim_handle, vx, vy, { frame = fi - 1 })
+        end
+      end
+
+      if not use_apng then
+        local first_want = v.cur_target_idx
+        local last_want = math.min(v.count, first_want + v.prefetch_ahead)
+        for i = first_want, last_want do
+          if v.loads_last_draw >= v.max_loads_per_draw then break end
+          if not v.sprites[i] and not v.failed[i] then
+            local sp, sw, sh, owned = load_video_sprite(v.paths[i], load_img)
+            if sp then
+              v.sprites[i] = { sp = sp, w = sw, h = sh, owned = owned, path = v.paths[i] }
+              v.loads_last_draw = v.loads_last_draw + 1
+              v.loads_total = v.loads_total + 1
+            else
+              v.failed[i] = true
+            end
+          end
+        end
+        if v.loads_last_draw > v.max_loads_single_draw then
+          v.max_loads_single_draw = v.loads_last_draw
+        end
+
+        -- Choose newest loaded frame <= cur_target_idx (fallback to last shown frame)
+        local draw_idx = nil
+        for i = v.cur_target_idx, 1, -1 do
+          if v.sprites[i] then
+            draw_idx = i
+            break
+          end
+        end
+        if not draw_idx and v.last_shown_idx and v.sprites[v.last_shown_idx] then
+          draw_idx = v.last_shown_idx
+        end
+        if draw_idx then
+          v.last_shown_idx = draw_idx
+        end
+
+        -- Free old already-played frames well behind the active playhead
+        if draw_idx then
+          for i, entry in pairs(v.sprites) do
+            if i < draw_idx - 1 then
+              if entry and entry.owned and entry.sp then
+                if free_video_sprite(entry.sp) then
+                  v.frees_total = v.frees_total + 1
+                end
+              end
+              v.sprites[i] = nil
+            end
+          end
+        end
+
+        if draw_idx and v.sprites[draw_idx] then
+          g.sprite(v.sprites[draw_idx].sp, vx, vy)
+        else
+          g.fill(vx, vy, v.w, v.h, "#000000")
+        end
+      end
+
+      -- Subtitles inside the lower edge of the video frame (in-game speech style)
+      local active_line = nil
+      for _, ln in ipairs(v.lines) do
+        if v.elapsed >= ln.at then
+          active_line = ln
+        else
+          break
+        end
+      end
+      if active_line and active_line.text ~= "" then
+        local so = self.speech_opts or {}
+        local sc = math.max(2, base_sc)
+        local lh = line_h_for(sc) + 4
+        local max_sub_w = math.floor(v.w * 0.88)
+        local lines = wrap_text(active_line.text, max_sub_w, sc, g)
+        local widest = 0
+        for _, ln in ipairs(lines) do widest = math.max(widest, default_text_width(ln, sc, g)) end
+        local bw, bh = widest + 40, #lines * lh + 16
+        local bx = math.floor(vx + (v.w - bw) * 0.5 + 0.5)
+        local by = vy + v.h - bh - 16
+        g.fill(bx, by, bw, bh, so.bg_color or "#0B0D1473")
+        for i, ln in ipairs(lines) do
+          local tx = math.floor(vx + (v.w - default_text_width(ln, sc, g)) * 0.5 + 0.5)
+          default_draw_outlined_text(g, tx, by + 10 + (i - 1) * lh, ln, active_line.color or "#FFFFFF", sc, so.outline_color or "#0B0D14")
+        end
+      end
+
+      -- Minimal skip hint in bottom-right corner
+      local hint = v.finished_playback and "[Click / Space / Esc: Close]" or "[Click / Space / Esc: Skip]"
+      local hint_sc = (custom_lh and custom_lh > 0) and math.min(base_sc, 2) or 1
+      local hint_lh = line_h_for(hint_sc)
+      local hw = default_text_width(hint, hint_sc, g)
+      default_draw_outlined_text(g, w_scr - hw - 14, h_scr - hint_lh - 10, hint, "#E0E4F0", hint_sc, "#0B0D14")
+      return
     end
 
     -- Panels
@@ -667,9 +1169,21 @@ function M.new(opts)
       end
     end
 
-    -- Dialogue (speech bubble + optional face icon)
+    -- Dialogue (narration box or speech bubble + optional face icon)
     if self.dialogue then
       local dl = self.dialogue
+      if dl.is_narration and self.narration then
+        local so = self.speech_opts or {}
+        local nar_opts = {
+          scale = math.max(presentation_mod.NARRATION_SCALE, base_sc),
+          line_h = custom_lh,
+          bg_color = dl.bg_color or presentation_mod.NARRATION_BG,
+          color = dl.color or presentation_mod.NARRATION_TEXT_COLOR,
+          outline_color = so.outline_color or presentation_mod.OUTLINE_COLOR,
+        }
+        presentation_mod.draw_narration(g, w_scr, h_scr, self.narration, nar_opts)
+        return
+      end
       local fsize = dl.face_size or 116
       local face_sp, fsw, fsh = nil, 0, 0
       if dl.face and load_img then
@@ -685,24 +1199,41 @@ function M.new(opts)
           g.fill(fx - 6, fy - 6, fsize + 12, fsize + 12, "#0E0C16")
           g.sprite(face_sp, fx, fy, { sx = sc, sy = sc })
         end
+        local punch_sc = (custom_lh and custom_lh > 0) and math.max(base_sc, 2) or 2
+        local lh = line_h_for(punch_sc) + 4
         local bw = dl.w or 560
         local bx = math.floor((w_scr - bw) * 0.5 + ox + 0.5)
         local by = math.floor(h_scr * 0.20 + fsize + 26 + oy + 0.5)
-        local lines = wrap_text(dl.text, bw - 48, 2, g)
-        local lh = 34
+        local lines = wrap_text(dl.text, bw - 48, punch_sc, g)
         local bh = math.max(76, #lines * lh + 32)
         g.fill(bx + 6, by + 6, bw, bh, "#0B0D14AA")
         g.fill(bx, by, bw, bh, dl.bubble_bg)
         g.rect(bx, by, bw, bh, dl.bubble_border)
         g.rect(bx + 1, by + 1, bw - 2, bh - 2, dl.bubble_border)
         for i, ln in ipairs(lines) do
-          local tw = default_text_width(ln, 2, g)
+          local tw = default_text_width(ln, punch_sc, g)
           local tx = bx + math.floor((bw - tw) * 0.5 + 0.5)
           local ty = by + 16 + (i - 1) * lh
-          g.text(tx, ty, ln, dl.text_color, { scale = 2 })
+          g.text(tx, ty, ln, dl.text_color, { scale = punch_sc })
+        end
+      elseif (dl.style or self.dialogue_style) == "speech" and not dl.explicit_bubble then
+        -- Same look as in-game speech: dim box that fits the text, speaker-coloured outlined lines
+        local so = self.speech_opts or {}
+        local sc = math.max(2, base_sc)
+        local lh = line_h_for(sc) + 4
+        local lines = wrap_text(dl.text, math.floor(w_scr * 0.72), sc, g)
+        local widest = 0
+        for _, ln in ipairs(lines) do widest = math.max(widest, default_text_width(ln, sc, g)) end
+        local bw, bh = widest + 40, #lines * lh + 16
+        local bx = math.floor((w_scr - bw) / 2 + 0.5)
+        local by = dl.y or (h_scr - bh - 48)
+        g.fill(bx, by, bw, bh, so.bg_color or "#0B0D1473")
+        for i, ln in ipairs(lines) do
+          local tx = math.floor((w_scr - default_text_width(ln, sc, g)) / 2 + 0.5)
+          default_draw_outlined_text(g, tx, by + 10 + (i - 1) * lh, ln, dl.color, sc, so.outline_color or "#0B0D14")
         end
       else
-        -- Standard speech bubble with face icon on the left
+        -- Comic speech bubble with face icon on the left (default)
         local bw = dl.w or 860
         local bx = dl.x or math.floor((w_scr - bw) * 0.5 + 0.5)
         local by = dl.y or (h_scr - 168)
@@ -711,9 +1242,14 @@ function M.new(opts)
         if face_sp then
           text_x = bx + fsize + pad * 2
         end
+        local txt_sc = base_sc
+        local lh = line_h_for(txt_sc)
+        local row_step = (custom_lh and custom_lh > 0) and (lh + 4) or 24
+        local has_speaker = (dl.speaker and dl.speaker ~= "")
+        local body_offset_y = has_speaker and (14 + lh + 6) or 16
         local max_text_w = (bx + bw - pad) - text_x
-        local lines = wrap_text(dl.text, max_text_w, 1, g)
-        local bh = math.max(fsize + 20, 44 + #lines * 24)
+        local lines = wrap_text(dl.text, max_text_w, txt_sc, g)
+        local bh = math.max(fsize + 20, body_offset_y + #lines * row_step + 14)
         bx = bx + ox
         by = by + oy
 
@@ -730,19 +1266,21 @@ function M.new(opts)
           g.sprite(face_sp, fx, fy, { sx = sc, sy = sc })
         end
 
-        if dl.speaker and dl.speaker ~= "" then
-          default_draw_outlined_text(g, text_x, by + 14, dl.speaker, dl.color or "#FF9ECF", 1, "#14121C")
+        if has_speaker then
+          default_draw_outlined_text(g, text_x, by + 14, dl.speaker, dl.color or "#FF9ECF", txt_sc, "#14121C")
         end
         for i, ln in ipairs(lines) do
-          g.text(text_x, by + 40 + (i - 1) * 24, ln, dl.text_color, { scale = 1 })
+          g.text(text_x, by + body_offset_y + (i - 1) * row_step, ln, dl.text_color, { scale = txt_sc })
         end
       end
     end
 
     -- Minimal control hint in bottom-right corner
     local hint = "[Click / Space: Next | Esc: Skip]"
-    local hw = default_text_width(hint, 1, g)
-    default_draw_outlined_text(g, w_scr - hw - 14, h_scr - 24, hint, "#E0E4F0", 1, "#0B0D14")
+    local hint_sc = (custom_lh and custom_lh > 0) and math.min(base_sc, 2) or 1
+    local hint_lh = line_h_for(hint_sc)
+    local hw = default_text_width(hint, hint_sc, g)
+    default_draw_outlined_text(g, w_scr - hw - 14, h_scr - hint_lh - 10, hint, "#E0E4F0", hint_sc, "#0B0D14")
   end
 
   return c
